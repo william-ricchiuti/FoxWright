@@ -157,6 +157,44 @@ await test('the person answers the permission window after the 60 s MCP navigate
   expect(!(r?.isError && happened), `the agent was told the navigation failed (${r?.text.slice(0, 100)}) but it happened anyway when the person answered at ~70 s`);
 }, { area: 'timeout' });
 
+await test('the AI client gives up on a call that waits for permission: the window closes, nothing happens, and a retry asks again', async () => {
+  const origin = `http://localhost:${P1}`; // not approved yet
+  const target = `${origin}/page2.html?given-up`;
+  const windowFor = async (ms) => {
+    for (const t0 = Date.now(); Date.now() - t0 < ms; await sleep(100)) {
+      for (const c of (await d.contexts()).filter(x => x.url.includes('/prompt/prompt.html'))) {
+        if (await d.evalIn(c.context, `document.getElementById('origin').textContent`).catch(() => '') === origin)
+          return c;
+      }
+    }
+    return null;
+  };
+  const text = x => (x.content || []).map(c => c.text || '').join('\n');
+  // Like a client whose own tool timeout ran out: it cancels the request (notifications/cancelled).
+  const stop = new AbortController();
+  const first = h.client.callTool({ name: 'navigate', arguments: { tabId, url: target } }, undefined, { signal: stop.signal, timeout: 200000 })
+    .then(x => 'answered: ' + text(x), e => 'client: ' + e.message);
+  const w = await windowFor(15000);
+  expect(w, 'no permission window for the call that will be cancelled');
+  stop.abort();
+  let closed = false;
+  for (let i = 0; i < 50 && !closed; i++) {
+    await sleep(100);
+    closed = !(await d.contexts()).some(x => x.context === w.context);
+  }
+  console.log(`      (cancelled call ended as: ${(await first).replace(/\n/g, ' ').slice(0, 100)})`);
+  expect(closed, 'the permission window of the cancelled call stayed open: answering it later would still run the call');
+  await sleep(1000);
+  expect(!(await h.call('tabs_context_mcp', {})).text.includes('?given-up'), 'the cancelled navigation happened anyway');
+  // The agent tries again: a fresh question, and this time the person allows it.
+  const retry = h.call('navigate', { tabId, url: target });
+  const w2 = await windowFor(15000);
+  expect(w2 && w2.context !== w.context, 'the retry did not ask again');
+  await d.answer('once', w2);
+  const r = await retry;
+  expect(!r.isError && (await h.call('tabs_context_mcp', {})).text.includes('?given-up'), `the retry after "Allow": ${r.text.slice(0, 160)}`);
+}, { area: 'timeout' });
+
 d.close();
 await h.stop();
 xs.close();

@@ -245,6 +245,58 @@ jobs:
           name: test-results-windows-${{ matrix.input }}
           path: test/results/
 
+  windows-nonascii:
+    # A Windows profile folder with letters outside ASCII (C:\Users\José). cmd.exe reads the .bat
+    # launcher in the OEM code page, so a profile path written into it comes out mangled; the launcher
+    # names its own files with %~dp0 instead. The profile folder is moved for the setup and smoke-test
+    # steps only (USERPROFILE is what Node and the helper take as the home folder). Non-blocking.
+    name: Windows · profile path with non-ASCII letters
+    runs-on: windows-latest
+    timeout-minutes: 25
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - name: Install Firefox
+        uses: browser-actions/setup-firefox@v1
+        with:
+          firefox-version: latest
+      - name: Locate Firefox
+        shell: pwsh
+        run: |
+          $ff = (Get-Command firefox -ErrorAction SilentlyContinue).Source
+          if (-not $ff) { $ff = "C:\Program Files\Mozilla Firefox\firefox.exe" }
+          "FIREFOX=$ff" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+      - name: Install dependencies and build
+        shell: bash
+        run: |
+          npm ci
+          npm ci --prefix host
+          npm run build
+          node test/build-fixtures.mjs
+      - name: Set up and smoke-test from a profile folder named José
+        shell: pwsh
+        run: |
+          $env:USERPROFILE = Join-Path $env:RUNNER_TEMP 'José'
+          New-Item -ItemType Directory -Force $env:USERPROFILE | Out-Null
+          node host/dist/foxwright.mjs setup
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Get-Content (Join-Path $env:USERPROFILE '.foxwright\foxwright-host.bat')
+          # For the record: what a launcher that spells out the profile path does on this runner
+          # (the layout before this fix). Informational; it does not decide the job.
+          $old = Join-Path $env:RUNNER_TEMP 'old-style.bat'
+          [IO.File]::WriteAllText($old, "@echo off`r`nif exist `"$env:USERPROFILE\.foxwright\app\foxwright.mjs`" (echo old-style launcher: helper FOUND) else (echo old-style launcher: helper NOT FOUND)`r`n", [Text.UTF8Encoding]::new($false))
+          cmd /c $old
+          node test/e2e-smoke.mjs
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Helper log
+        if: always()
+        shell: pwsh
+        run: Get-Content (Join-Path (Join-Path $env:RUNNER_TEMP 'José') '.foxwright\helper.log') -Tail 60 -ErrorAction SilentlyContinue
+
   windows-users:
     # A second local Windows account must not be able to read the first one's key or pipe name,
     # talk to its helper, or squat its pipe (test/e2e-windows-users.mjs). Creates a throwaway local
