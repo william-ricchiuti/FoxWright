@@ -13,6 +13,9 @@ const fallbackTabs = new Set(); // used only if the tab-group API is unavailable
 async function validGroupId() {
   if (!hasGroups())
     return null;
+  // Several of these run at once (startup, tab events, a tool call). One that started before the
+  // group existed must not, when its lookups come back empty, forget the group another has made since.
+  const before = state.groupId;
   // A group in a private window is never the agent's (when Foxwright is allowed in private windows).
   const inPrivate = async (g) => {
     try {
@@ -51,6 +54,8 @@ async function validGroupId() {
       return state.groupId;
     }
   } catch { /* ignore */ }
+  if (state.groupId !== before)
+    return state.groupId;
   state.groupId = null;
   return null;
 }
@@ -188,8 +193,14 @@ export async function createAgentTab(url = 'about:blank', active = true) {
 export async function ensureGroup(createIfEmpty) {
   let tabs = await groupTabs();
   if (!tabs.length && createIfEmpty) {
-    await createAgentTab();
+    const made = await createAgentTab();
     tabs = await groupTabs();
+    // The tab just made is the agent's even when the lists above don't show it yet: without it
+    // the agent would be told the group is empty right after a tab was opened for it.
+    if (!tabs.some(t => t.id === made.id) && !made.incognito) {
+      tabs = [...tabs, made];
+      state.groupTabIds.add(made.id);
+    }
   }
   return tabs;
 }

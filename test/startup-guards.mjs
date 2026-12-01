@@ -1,6 +1,7 @@
-// Two things that must hold while Foxwright starts, checked without a browser:
+// Things that must hold while Foxwright starts, checked without a browser:
 //  - the extension never saves settings before it has loaded them (it would store the defaults over
 //    the user's approved sites, access mode and Stop);
+//  - the first tab made for the agent is reported, whatever startup's own group lookup does;
 //  - the helper keeps running when it can't write its log.
 //
 //   node test/startup-guards.mjs        (needs `npm run build` for the helper part)
@@ -53,6 +54,48 @@ await test('settings saved before they are loaded do not overwrite what is store
   expect(stored.paused === true && stored.mode === 'all' && stored.confirmActions === true, `stored after the early save: ${JSON.stringify(stored)}`);
   expect(stored.allowed.includes('https://a.test') && stored.allowedRead.includes('https://b.test'), `approved sites lost: ${JSON.stringify(stored)}`);
   expect(stored.browserName === 'Work', `browser name lost: ${stored.browserName}`);
+});
+
+await test('a tab made for the agent is reported even when a slower group lookup from startup finishes afterwards', async () => {
+  // Startup lists the group while the first tool call creates it. The startup lookup began before
+  // the group existed; when it comes back empty it must not make Foxwright forget the new group.
+  const noop = () => {};
+  const events = new Proxy({}, { get: () => ({ addListener: noop, removeListener: noop }) });
+  let releaseStale;
+  const stale = new Promise(r => { releaseStale = r; });
+  let queries = 0;
+  const tab = { id: 11, windowId: 1, incognito: false, groupId: -1, url: 'about:blank', title: '' };
+  const win = { id: 1, incognito: false, tabs: [tab] };
+  Object.assign(globalThis.browser, {
+    runtime: { getURL: (p) => `moz-extension://x/${p}`, onMessage: events.x },
+    webRequest: events, webNavigation: events,
+    windows: {
+      onRemoved: events.x, onFocusChanged: events.x,
+      get: async () => win, getLastFocused: async () => win, getAll: async () => [win], update: async () => win,
+    },
+    tabGroups: {
+      // The lookups by title find nothing throughout (the first one slowly), as on a browser that is still starting.
+      query: async () => { if (queries++ === 0) await stale; return []; },
+      get: async (id) => { if (id !== 5) throw new Error('no such group'); return { id: 5, windowId: 1 }; },
+      update: async () => { releaseStale(); await sleep(30); },
+    },
+    tabs: {
+      onRemoved: events.x, onUpdated: events.x, onCreated: events.x,
+      create: async () => tab,
+      get: async () => tab,
+      query: async () => [tab],
+      group: async () => { tab.groupId = 5; return 5; },
+    },
+  });
+  const { state } = await import(path.join(root, 'src/background/state.js'));
+  const { groupTabs, ensureGroup } = await import(path.join(root, 'src/background/tabs.js'));
+  state.groupId = null;
+  const startup = groupTabs();
+  const tabs = await ensureGroup(true);
+  await startup;
+  expect(tabs.length === 1 && tabs[0].id === 11, `tabs_context_mcp would report: ${JSON.stringify(tabs)}`);
+  expect(state.groupId === 5, `the group id was forgotten: ${state.groupId}`);
+  expect((await groupTabs()).length === 1, 'the next listing lost the tab');
 });
 
 await test('the helper keeps running when its log can\'t be written', async () => {

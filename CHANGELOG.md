@@ -27,6 +27,7 @@
 **Setup and helper**
 - `setup --claude-desktop` no longer rewrites a Claude Desktop settings file it can't read as JSON (a comment or a trailing comma was enough): before, it replaced the file with one holding only Foxwright, dropping your other MCP servers. It now leaves the file alone and says why. Running setup again no longer replaces the `.bak` copy of your original file.
 - Approved sites, "Allow all sites", "Ask before sending, buying or deleting" and Stop could be reset when Firefox started with a restored Foxwright tab group: a tab event could save the default settings before the stored ones were loaded.
+- The first `tabs_context_mcp` after Firefox starts could answer "The Foxwright tab group is empty" although it had just opened a tab: a group lookup begun at startup could finish afterwards and make Foxwright forget the new group. (This also failed the macOS tests now and then.)
 - The helper no longer exits when it can't write `helper.log` (full disk, or a `~/.foxwright` owned by another user after `sudo`).
 - `setup --help`, `uninstall --help` and `doctor --help` print the usage and do nothing else (before, `uninstall --help` uninstalled). An unknown option such as `setup --cursor` stops with a message instead of being ignored.
 
