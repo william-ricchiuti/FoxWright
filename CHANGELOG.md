@@ -24,6 +24,12 @@
 - `get_page_text` with a query of only short words (EU, UK, AI) finds them.
 - Setup and docs/CLIENTS.md: Codex needs `tool_timeout_sec = 180` (its default of 60 s is shorter than the permission window); OpenCode has its own entry.
 
+**Setup and helper**
+- `setup --claude-desktop` no longer rewrites a Claude Desktop settings file it can't read as JSON (a comment or a trailing comma was enough): before, it replaced the file with one holding only Foxwright, dropping your other MCP servers. It now leaves the file alone and says why. Running setup again no longer replaces the `.bak` copy of your original file.
+- Approved sites, "Allow all sites", "Ask before sending, buying or deleting" and Stop could be reset when Firefox started with a restored Foxwright tab group: a tab event could save the default settings before the stored ones were loaded.
+- The helper no longer exits when it can't write `helper.log` (full disk, or a `~/.foxwright` owned by another user after `sudo`).
+- `setup --help`, `uninstall --help` and `doctor --help` print the usage and do nothing else (before, `uninstall --help` uninstalled). An unknown option such as `setup --cursor` stops with a message instead of being ignored.
+
 ## 0.8.1 (2026-11-17)
 
 A fix release, prepared with a five-part review before the 0.8 extension reaches the store: agents, upgrades, security, platforms and first-time setup. No new permissions and no new data collection.

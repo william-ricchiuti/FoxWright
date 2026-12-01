@@ -235,6 +235,45 @@ await test('Claude Desktop config: skipped on Linux without ~/.config/Claude; un
   expect(!fs.existsSync(path.join(sb.home, '.foxwright')), '~/.foxwright');
 });
 
+await test('Claude Desktop config that is not valid JSON is left alone, and a backup survives a second run', () => {
+  const sb = sandbox();
+  const cfgDir = isMac ? path.join(sb.home, 'Library/Application Support/Claude') : path.join(sb.home, '.config/Claude');
+  const cfg = path.join(cfgDir, 'claude_desktop_config.json');
+  fs.mkdirSync(cfgDir, { recursive: true });
+  // A comment and a trailing comma: Claude Desktop's own file can end up like this after a hand edit.
+  const broken = '{\n  // my servers\n  "mcpServers": { "other": { "command": "x" }, },\n  "preferences": { "a": 1 }\n}\n';
+  fs.writeFileSync(cfg, broken);
+  let r = sb.run(['setup', '--claude-desktop']);
+  expect(fs.readFileSync(cfg, 'utf8') === broken, `the config was rewritten:\n${fs.readFileSync(cfg, 'utf8')}`);
+  expect(!fs.existsSync(cfg + '.bak'), 'a backup of a file that was not changed');
+  expect(/Couldn't add Foxwright to Claude Desktop/.test(r.out) && /isn't valid JSON/.test(r.out) && !/Added Foxwright to Claude Desktop/.test(r.out), r.out);
+  // A valid file (here with a byte-order mark) keeps its other entries; running setup again keeps the backup of the original.
+  const original = '﻿' + JSON.stringify({ mcpServers: { other: { command: 'x' } }, preferences: { a: 1 } });
+  fs.writeFileSync(cfg, original);
+  r = sb.run(['setup', '--claude-desktop']);
+  const now = JSON.parse(fs.readFileSync(cfg, 'utf8'));
+  expect(now.mcpServers.other && now.mcpServers.foxwright && now.preferences.a === 1, r.out);
+  expect(fs.readFileSync(cfg + '.bak', 'utf8') === original, 'the backup is not the original');
+  sb.run(['setup', '--claude-desktop']);
+  expect(fs.readFileSync(cfg + '.bak', 'utf8') === original, 'a second run replaced the backup of the original');
+});
+
+await test('--help and unknown options change nothing', () => {
+  const sb = sandbox();
+  const dir = path.join(sb.home, '.foxwright');
+  for (const args of [['setup', '--help'], ['setup', '-h'], ['setup', '--cursor'], ['setup', '--claude_desktop']]) {
+    const r = sb.run(args);
+    expect(!fs.existsSync(dir), `${args.join(' ')} installed something:\n${r.out}`);
+    expect(/--help|-h/.test(args[1]) ? r.code === 0 && /Usage:/.test(r.out) : r.code === 2 && r.out.includes(`unknown option ${args[1]}`), `${args.join(' ')} → ${r.code}\n${r.out}`);
+  }
+  expect(sb.run(['setup']).code === 0 && fs.existsSync(path.join(dir, 'app', 'foxwright.mjs')), 'setup');
+  for (const args of [['uninstall', '--help'], ['uninstall', '--dry-run'], ['doctor', '--help'], ['doctor', '--fix']]) {
+    const r = sb.run(args);
+    expect(fs.existsSync(path.join(dir, 'app', 'foxwright.mjs')), `${args.join(' ')} removed the helper:\n${r.out}`);
+    expect(args[1] === '--help' ? r.code === 0 && /Usage:/.test(r.out) : r.code === 2 && /Nothing was changed/.test(r.out), `${args.join(' ')} → ${r.code}\n${r.out}`);
+  }
+});
+
 await test('uninstall keeps a Claude Desktop config that has other servers, and a native-messaging folder with other files', () => {
   const sb = sandbox();
   const cfgDir = isMac ? path.join(sb.home, 'Library/Application Support/Claude') : path.join(sb.home, '.config/Claude');

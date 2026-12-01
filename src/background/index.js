@@ -255,7 +255,8 @@ browser.runtime.onMessage.addListener(async (msg, sender) => {
 let refreshTimer = null;
 function refreshSoon() {
   clearTimeout(refreshTimer);
-  refreshTimer = setTimeout(() => groupTabs().catch(() => {}), 200);
+  // After settings have loaded: before that, the group id isn't known yet, and re-adopting the group saves settings.
+  refreshTimer = setTimeout(() => ready.then(() => groupTabs()).catch(() => {}), 200);
 }
 browser.tabs.onUpdated.addListener((tabId, info) => {
   if ('groupId' in info)

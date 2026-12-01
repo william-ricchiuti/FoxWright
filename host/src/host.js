@@ -20,7 +20,10 @@ const DOCTOR_OUTPUT_LIMIT = 1500;
 const MAX_UNAUTHENTICATED = 32; // connections that haven't finished the handshake
 
 let logStream = null;
+let logBroken = false;
 function log(...args) {
+  if (logBroken)
+    return;
   try {
     if (!logStream) {
       fs.mkdirSync(foxwrightDir(), { recursive: true, mode: 0o700 });
@@ -30,6 +33,9 @@ function log(...args) {
           fs.renameSync(p, p + '.1');
       } catch { /* no log yet */ }
       logStream = fs.createWriteStream(p, { flags: 'a' });
+      // A log that can't be opened or written (full disk, a folder owned by root) reports it as an
+      // 'error' event, not a throw; with no listener that event would end the helper.
+      logStream.on('error', () => { logBroken = true; });
     }
     logStream.write(`[${new Date().toISOString()}] ${args.map(a => typeof a === 'string' ? a : JSON.stringify(a)).join(' ')}\n`);
   } catch { /* logging must never crash the helper */ }

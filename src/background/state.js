@@ -65,6 +65,11 @@ export function noteAction(tabId, text, own) {
     state.labels.set(tabId, { text, at: Date.now() });
 }
 
+// saveSettings writes every setting from memory, so it must never run ahead of loadSettings:
+// it would store the defaults over the user's approved sites, access mode and Stop.
+let markLoaded;
+const loaded = new Promise(r => { markLoaded = r; });
+
 export async function loadSettings() {
   const local = await browser.storage.local.get({ mode: 'ask', allowed: [], allowedRead: [], browserId: '', browserName: '', paused: false, readOnly: [], timed: {}, confirmActions: false });
   state.browserId = /^[a-f0-9]{12}$/.test(local.browserId) ? local.browserId : [...crypto.getRandomValues(new Uint8Array(6))].map(b => b.toString(16).padStart(2, '0')).join('');
@@ -113,6 +118,7 @@ export async function loadSettings() {
     state.sessionReadOnly = Array.isArray(sess.sessionReadOnly) ? sess.sessionReadOnly : [];
     state.groupId = sess.groupId ?? null;
   } catch { /* storage.session unavailable */ }
+  markLoaded();
 }
 
 /** A browser name as the user typed it: one line, at most 40 characters. */
@@ -134,6 +140,7 @@ function storedApprovals() {
 }
 
 export async function saveSettings() {
+  await loaded;
   pruneTimed();
   await browser.storage.local.set({ mode: state.mode, ...storedApprovals(), browserName: state.browserName, paused: state.paused, timed: state.timed, confirmActions: state.confirmActions });
   try {

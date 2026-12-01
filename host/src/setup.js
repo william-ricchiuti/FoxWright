@@ -204,6 +204,41 @@ export function nodeCandidates({ execPath = process.execPath, env = process.env,
   return { stable, shims };
 }
 
+/**
+ * Claude Desktop's settings file: { cfg, text } (cfg is {} when there is no file yet), or { error }
+ * when the file is there but can't be used as it is. An unreadable file must never be taken for
+ * an empty one: writing it back would drop the user's other MCP servers.
+ */
+function readDesktopConfig(cfgPath) {
+  let text;
+  try {
+    text = fs.readFileSync(cfgPath, 'utf8');
+  } catch (e) {
+    return e.code === 'ENOENT' ? { cfg: {}, text: null } : { error: `can't be read (${e.message})` };
+  }
+  if (!text.trim())
+    return { cfg: {}, text };
+  let cfg;
+  try {
+    cfg = JSON.parse(text.replace(/^\uFEFF/, ''));
+  } catch (e) {
+    return { error: `isn't valid JSON (${e.message})` };
+  }
+  const isObj = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
+  if (!isObj(cfg) || (cfg.mcpServers !== undefined && !isObj(cfg.mcpServers)))
+    return { error: "doesn't have the expected shape (a JSON object with an \"mcpServers\" object)" };
+  return { cfg, text };
+}
+
+const backedUp = new Set();
+/** Copy `file` to `file.bak`, once per run: a second write in the same run must not replace the copy of the original. */
+function backupOnce(file) {
+  if (backedUp.has(file) || !fs.existsSync(file))
+    return;
+  fs.copyFileSync(file, file + '.bak');
+  backedUp.add(file);
+}
+
 let chosenNodes = null;
 /** The Node.js paths setup writes, best first: { mcp: for AI client configs, launcher: tried in order }. */
 function chooseNodes() {
@@ -401,7 +436,7 @@ function removeOldInstall(old, label, { quiet = false } = {}) {
     const e = cfg.mcpServers?.[old];
     if (e && JSON.stringify(e.args || []).match(oldHelper)) {
       delete cfg.mcpServers[old];
-      fs.copyFileSync(cfgPath, cfgPath + '.bak');
+      backupOnce(cfgPath);
       fs.writeFileSync(cfgPath, JSON.stringify(cfg, null, 2) + '\n');
       did.claudeDesktop = true;
       say(`Removed the old "${old}" entry from Claude Desktop (${cfgPath}).`);
@@ -643,16 +678,18 @@ export async function setup(flags) {
       console.log(c.warn(`Skipped Claude Desktop: ${path.dirname(cfgPath)} doesn't exist yet. If you use Claude Desktop, open it once, then run setup again.`));
     } else {
       try {
-        let cfg = {};
-        try {
-          cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
-        } catch { /* new file */ }
+        const { cfg, text, error } = readDesktopConfig(cfgPath);
+        if (error)
+          throw new Error(`the file ${error}; it was left as it is`);
         cfg.mcpServers = cfg.mcpServers || {};
         cfg.mcpServers.foxwright = { command, args };
-        mkdirTracked(path.dirname(cfgPath), created);
-        if (fs.existsSync(cfgPath))
-          fs.copyFileSync(cfgPath, cfgPath + '.bak');
-        fs.writeFileSync(cfgPath, JSON.stringify(cfg, null, 2) + '\n');
+        const next = JSON.stringify(cfg, null, 2) + '\n';
+        // Nothing to change (setup run again): leave the file and its backup alone.
+        if (next !== text) {
+          mkdirTracked(path.dirname(cfgPath), created);
+          backupOnce(cfgPath);
+          fs.writeFileSync(cfgPath, next);
+        }
         console.log(c.ok(`Added Foxwright to Claude Desktop (${cfgPath}). Quit Claude Desktop completely (not just its window) and open it again to load it.`));
         hooked.push('Claude Desktop');
       } catch (e) {
@@ -1284,7 +1321,7 @@ export async function uninstall() {
           fs.rmSync(cfgPath + '.bak', { force: true });
         console.log(c.ok(`Removed Foxwright from Claude Desktop (deleted ${cfgPath}, which held nothing else).`));
       } else {
-        fs.copyFileSync(cfgPath, cfgPath + '.bak');
+        backupOnce(cfgPath);
         fs.writeFileSync(cfgPath, JSON.stringify(cfg, null, 2) + '\n');
         console.log(c.ok(`Removed Foxwright from Claude Desktop (${cfgPath}).`));
       }

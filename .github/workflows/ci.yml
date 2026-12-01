@@ -49,6 +49,8 @@ jobs:
         run: |
           npx web-ext lint --source-dir dist/store
           npx web-ext lint --source-dir dist/full
+      - name: Startup guards (settings load order, helper without a writable log; no browser needed)
+        run: node test/startup-guards.mjs
       # The tests set up their own copy of the helper in a temporary HOME (see test/harness.mjs).
       - name: End-to-end tests (synthetic input)
         run: node test/e2e.mjs

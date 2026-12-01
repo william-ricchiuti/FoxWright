@@ -6,7 +6,21 @@ const [cmd, ...rest] = process.argv.slice(2);
 // Firefox launches the helper with: <manifest path> <extension id>. Our launcher adds "host".
 const launchedByFirefox = cmd && (cmd.endsWith('.json') || cmd.includes('@'));
 
+// Options each command takes. Anything else stops the command before it changes anything:
+// `uninstall --help` must not uninstall, and a mistyped `--claude_desktop` must not pass for done.
+const OPTIONS = { setup: ['--claude-code', '--claude-desktop', '--all'], doctor: ['--share'], uninstall: [] };
+
 async function main() {
+  const wantsHelp = rest.includes('--help') || rest.includes('-h');
+  if (cmd in OPTIONS && !wantsHelp) {
+    const unknown = rest.filter(a => !OPTIONS[cmd].includes(a));
+    if (unknown.length) {
+      console.error(`foxwright ${cmd}: unknown option ${unknown.join(' ')}. ${OPTIONS[cmd].length ? `It takes: ${OPTIONS[cmd].join(' ')}.` : 'It takes no options.'} Nothing was changed.`);
+      if (cmd === 'setup')
+        console.error('For other AI apps (Cursor, Codex, VS Code, Gemini CLI, Windsurf, Zed), run setup without an option: it prints the settings to paste.');
+      process.exit(2);
+    }
+  }
   if (cmd === '--version' || cmd === '-v' || cmd === 'version') {
     console.log(typeof __FOXWRIGHT_VERSION__ !== 'undefined' ? __FOXWRIGHT_VERSION__ : '0.0.0');
     return;
@@ -20,17 +34,17 @@ async function main() {
     await runMcp();
     return;
   }
-  if (cmd === 'setup') {
+  if (cmd === 'setup' && !wantsHelp) {
     const { setup } = await import('./setup.js');
     await setup(rest);
     return;
   }
-  if (cmd === 'doctor') {
+  if (cmd === 'doctor' && !wantsHelp) {
     const { doctor } = await import('./setup.js');
     await doctor({ share: rest.includes('--share') });
     return;
   }
-  if (cmd === 'uninstall') {
+  if (cmd === 'uninstall' && !wantsHelp) {
     const { uninstall } = await import('./setup.js');
     await uninstall();
     return;
@@ -50,7 +64,7 @@ Usage:
   foxwright uninstall   Remove the helper.
   foxwright --version   Print this command's version (\`doctor\` also shows the installed helper's).
 `);
-  process.exit(cmd && cmd !== 'help' && cmd !== '--help' ? 1 : 0);
+  process.exit(cmd && cmd !== 'help' && cmd !== '--help' && cmd !== '-h' && !(cmd in OPTIONS && wantsHelp) ? 1 : 0);
 }
 
 main().catch((e) => {
