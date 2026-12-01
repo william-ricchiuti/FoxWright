@@ -9,6 +9,17 @@ let retryTimer = null;
 let retryMs = 2000;
 const chunks = new Map();
 let requestHandler = null;
+// Requests being handled: id -> { cancelled, onCancel }. The helper says when the AI client that
+// sent one has stopped waiting (it cancelled the call, or disconnected); see index.js.
+const active = new Map();
+function cancelRequest(ctl) {
+  if (!ctl || ctl.cancelled)
+    return;
+  ctl.cancelled = true;
+  try {
+    ctl.onCancel?.();
+  } catch { /* the request itself reports what happened */ }
+}
 let supportsDoctor = false;
 let nextDoctorId = 1;
 let doctorRequest = null;
@@ -99,6 +110,9 @@ export function connect() {
     supportsDoctor = false;
     finishDoctor(null);
     chunks.clear();
+    // Nobody can receive these answers any more.
+    for (const ctl of active.values())
+      cancelRequest(ctl);
     updateBadge();
     scheduleRetry();
   });
@@ -184,13 +198,22 @@ async function onMessage(msg) {
     send({ type: 'pong' });
     return;
   }
+  if (msg.type === 'cancel') {
+    cancelRequest(active.get(msg.id));
+    return;
+  }
   if (msg.type === 'request' && requestHandler) {
     const { id, tool, args } = msg;
+    const ctl = { cancelled: false, onCancel: null };
+    active.set(id, ctl);
     try {
-      const result = await requestHandler(tool, args || {});
+      const result = await requestHandler(tool, args || {}, ctl);
       send({ type: 'response', id, result });
     } catch (e) {
       send({ type: 'response', id, error: String(e?.message || e) });
+    } finally {
+      if (active.get(id) === ctl)
+        active.delete(id);
     }
   }
 }

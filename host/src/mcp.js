@@ -4,10 +4,11 @@
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
-import { HelperClient } from './client.js';
+import { HelperClient, CANCELLED_MSG } from './client.js';
 import { connectedBrowsers } from './browsers.js';
 import { Bidi } from './bidi.js';
 import { startRecording, stopRecording, clearRecording, isRecording, addFrame, exportGif, frameCount } from './gif.js';
@@ -31,6 +32,16 @@ Safety: never enter passwords, payment details or other secrets unless the user 
 
 const helper = new HelperClient();
 const bidi = new Bidi();
+// ---------- the AI client stopped waiting for a tool call ----------
+// (notifications/cancelled, e.g. its own tool timeout; the agent often retries the same call.)
+// The call's AbortSignal is kept for everything done on its behalf, browser_batch steps included:
+// once it fires, nothing more is sent to Firefox for that call, and a request Firefox is working
+// on is cancelled there (client.js). Tidying up after input that was already sent still goes out.
+const cancelScope = new AsyncLocalStorage();
+const SENT_AFTER_CANCEL = new Set(['_unmark', '_click_check']);
+const cancelled = () => !!cancelScope.getStore()?.aborted;
+const helperCall = helper.call.bind(helper);
+helper.call = (tool, args, timeoutMs) => helperCall(tool, args, timeoutMs, SENT_AFTER_CANCEL.has(tool) ? undefined : cancelScope.getStore());
 // Which Firefox the shared socket led to: if that browser closes and another profile takes the
 // shared socket over, say so instead of silently carrying on in a different profile.
 let knownBrowser = null; // { browserId, name }
@@ -341,6 +352,9 @@ async function trustedComputerInner(a, st) {
   };
   const send = (fn) => {
     checkStop();
+    // Cancelled before any input was sent: send none. Input already under way is left to finish.
+    if (!st.dispatched && cancelled())
+      throw Object.assign(new Error(CANCELLED_MSG), { fromHelper: true });
     if (!st.dispatched)
       st.t0 = Date.now();
     st.dispatched = true;
@@ -599,7 +613,9 @@ export async function runMcp() {
   server.registerTool = (name, def, fn) => {
     const { aliases = {}, inputSchema = {}, ...rest } = def;
     const obj = z.object(inputSchema);
-    const run = async (raw) => {
+    // extra: the SDK's request context; a browser_batch step has none and inherits the batch's signal.
+    const run = async (raw, extra) => {
+      const signal = extra?.signal || cancelScope.getStore();
       const a = { ...(raw || {}) };
       for (const [alias, canon] of Object.entries(aliases)) {
         if (a[canon] === undefined && a[alias] !== undefined)
@@ -609,7 +625,9 @@ export async function runMcp() {
       const p = obj.safeParse(a);
       if (!p.success)
         return errorResult(`Invalid arguments for ${name}: ${p.error.issues.map(i => `${i.path.join('.') || '(args)'}: ${i.message}`).join('; ')}`);
-      const r = UNSERIALIZED.has(name) ? await fn(p.data) : await serialized(p.data.tabId ?? 'default', () => fn(p.data));
+      // Cancelled while it waited its turn (or before a batch step began): it is never started.
+      const start = () => (signal?.aborted ? errorResult(CANCELLED_MSG) : fn(p.data));
+      const r = await cancelScope.run(signal, () => (UNSERIALIZED.has(name) ? start() : serialized(p.data.tabId ?? 'default', start)));
       const note = sessionBusyNote();
       if (note && Array.isArray(r?.content))
         r.content.push({ type: 'text', text: note });
@@ -699,7 +717,7 @@ export async function runMcp() {
     const winner = await new Promise((resolve) => {
       let left = asks.length;
       for (const { e, c } of asks) {
-        c.call('_pair', {}, 130000).then(r => (r?.data ? resolve(e) : null)).catch(() => null).finally(() => {
+        c.call('_pair', {}, 130000, cancelScope.getStore()).then(r => (r?.data ? resolve(e) : null)).catch(() => null).finally(() => {
           if (--left === 0)
             resolve(null);
         });

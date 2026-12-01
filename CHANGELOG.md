@@ -7,6 +7,7 @@
 - Plain page background instead of the dotted texture, headings in normal case, and the popup footer says "Extension 0.8.1" so it can't be confused with the helper version.
 
 **Safety**
+- When an AI client gives up on a call (for example Codex's 60 s tool timeout) or disconnects, Foxwright no longer carries that call out later: calls still waiting their turn are dropped, and a permission or confirmation window that call was waiting on closes by itself. Before, approving the window after the agent had retried could click or submit twice.
 - Read only: arrow keys and other reading keys no longer change a form control that the page moves focus onto part-way through the keys (for example Escape then ArrowDown changed a list). This works the same with real and simulated input.
 - Real input: a page could copy Foxwright's frame marker into another frame and get the typing sent there. Foxwright now sends real input only when exactly one frame matches, and only while that frame still shows the site you approved. After you confirm a send, buy or delete, it finds the target again and stops if the page changed.
 - Pressing Stop while the "allow clicking and typing here?" window is open no longer counts as declining that site for the rest of the session.
@@ -17,6 +18,7 @@
 - The console message filter refuses patterns that could freeze the extension (such as `a+a+a+$`).
 
 **For agents**
+- A PDF or JSON document in a tab Foxwright didn't load itself (dragged into the group, opened by a link, restored after a restart or update) is now recognised: `get_page_text` reads it instead of reporting that the site may be down, and a failed page load after a PDF is no longer mistaken for a PDF.
 - `navigate` no longer fails with "did not leave … Leave page?" when a page's beforeunload handler is slow, or a new tab starts loading late on a busy computer.
 - Waiting with `wait_for` or `computer {action: "wait"}` lasts as long as the permission window can (it used to give up after 50–60 s and say Firefox didn't answer).
 - `tabs_close_mcp` needs `tabId`. Without it, Foxwright used to close the last-used tab, which could be one the user shared.
@@ -25,9 +27,13 @@
 - Setup and docs/CLIENTS.md: Codex needs `tool_timeout_sec = 180` (its default of 60 s is shorter than the permission window); OpenCode has its own entry.
 
 **Setup and helper**
+- An extension update no longer interrupts the agent mid-task: Foxwright waits until the agent has been idle (at most 4 hours) before applying it, so running actions, open permission windows and "allow this session" approvals survive.
 - `setup --claude-desktop` no longer rewrites a Claude Desktop settings file it can't read as JSON (a comment or a trailing comma was enough): before, it replaced the file with one holding only Foxwright, dropping your other MCP servers. It now leaves the file alone and says why. Running setup again no longer replaces the `.bak` copy of your original file.
 - Approved sites, "Allow all sites", "Ask before sending, buying or deleting" and Stop could be reset when Firefox started with a restored Foxwright tab group: a tab event could save the default settings before the stored ones were loaded.
 - The first `tabs_context_mcp` after Firefox starts could answer "The Foxwright tab group is empty" although it had just opened a tab: a group lookup begun at startup could finish afterwards and make Foxwright forget the new group. (This also failed the macOS tests now and then.)
+- Windows: the helper now starts for user names with accents or other non-English letters (such as `C:\Users\José`): the launcher no longer writes the profile path into its `.bat` file. Run `npx foxwright-firefox@latest setup` once to get the new launcher.
+- `setup` no longer replaces a newer installed helper with an older one (a plain `npx foxwright-firefox setup` can run an old cached copy): it stops, changes nothing and tells you to run `npx foxwright-firefox@latest setup`. `doctor` and the launcher now suggest the `@latest` command too.
+- After a Node.js upgrade (nvm and similar), Claude Desktop could keep pointing at the removed Node while `doctor` said "All good". `doctor` now reports it, and any `setup` run repairs the Foxwright entry that setup wrote in Claude Desktop's settings (with a backup of the file).
 - The helper no longer exits when it can't write `helper.log` (full disk, or a `~/.foxwright` owned by another user after `sudo`).
 - `setup --help`, `uninstall --help` and `doctor --help` print the usage and do nothing else (before, `uninstall --help` uninstalled). An unknown option such as `setup --cursor` stops with a message instead of being ignored.
 

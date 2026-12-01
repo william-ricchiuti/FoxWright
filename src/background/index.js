@@ -4,8 +4,9 @@ import { VERSION, FULL, PAUSED_MSG, state, loadSettings, saveSettings, publicSta
 import { connect, reconnectNow, onRequest, send, getDoctorReport } from './native.js';
 import { tools, adoptOpenedTab } from './tools.js';
 import { groupTabs, isAllowed, originOf, injectPageHooks, noteAgentActivity, forgetSite, noteGroupChange } from './tabs.js';
-import { handlePromptMessage, denyAllPrompts } from './prompt.js';
+import { handlePromptMessage, denyAllPrompts, abandonPrompts } from './prompt.js';
 import { startNetLog } from './netlog.js';
+import { startUpdateGuard } from './update.js';
 import { loadLog, flushLog, logEvent, describeForLog, summaryForLog, resultOfError, logOrigin, readLog, clearLog, setLogEnabled, logEnabled } from './actionlog.js';
 
 const PUBLIC_TOOLS = new Set(['tabs_context_mcp', 'tabs_create_mcp', 'tabs_close_mcp', 'navigate', 'read_page', 'find', 'form_input', 'get_page_text', 'computer', 'javascript_tool', 'read_console_messages', 'read_network_requests', 'handle_dialog', 'resize_window', 'file_upload']);
@@ -14,7 +15,9 @@ const PUBLIC_TOOLS = new Set(['tabs_context_mcp', 'tabs_create_mcp', 'tabs_close
 let markReady;
 const ready = new Promise(r => { markReady = r; });
 
-onRequest(async (tool, args) => {
+// ctl: { cancelled, onCancel } from native.js. The AI client may stop waiting for a call (it
+// cancelled it, or disconnected) before the call has run.
+onRequest(async (tool, args, ctl) => {
   await ready;
   const fn = tools[tool];
   if (!fn || (!PUBLIC_TOOLS.has(tool) && !tool.startsWith('_')))
@@ -42,6 +45,14 @@ onRequest(async (tool, args) => {
       // Stop may have been pressed while this command waited behind another one.
       if (state.paused && tool !== '_status' && tool !== '_pair_cancel')
         throw new Error(PAUSED_MSG);
+      // Nobody waits for this call any more: don't run it. (Once it runs it is left to finish,
+      // except that a permission or confirmation window it waits on is closed as not answered.)
+      if (ctl?.cancelled)
+        throw new Error(CANCELLED_MSG);
+      if (ctl) {
+        const since = Date.now();
+        ctl.onCancel = () => abandonPrompts(since);
+      }
       return fn(args);
     });
   } catch (e) {
@@ -113,6 +124,8 @@ function describeAction(tool, a = {}) {
     return 'Ran JavaScript in the page';
   return '';
 }
+
+const CANCELLED_MSG = 'Cancelled: the AI client stopped waiting for this call before Foxwright ran it. Nothing was done.';
 
 const tabQueues = new Map(); // tabId -> promise of the last queued command
 // Read-only status probes don't need to wait behind a long action.
@@ -290,6 +303,7 @@ browser.commands.onCommand.addListener(async (command) => {
 });
 
 startNetLog();
+startUpdateGuard();
 
 // Wake up periodically so a missing/crashed helper is retried even after idle unload.
 browser.alarms.create('foxwright-reconnect', { periodInMinutes: 1 });

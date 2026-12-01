@@ -2,7 +2,9 @@
 //   - javascript_tool is listed only while a full-build extension is connected, with
 //     notifications/tools/list_changed when that changes;
 //   - file_upload shows the paths to the user first and reads/sends the contents only after approval,
-//     and still works with an extension from before that (one-step file_upload).
+//     and still works with an extension from before that (one-step file_upload);
+//   - a tool call the AI client cancels (or abandons by disconnecting) is not sent to Firefox if it
+//     hadn't been yet, and is cancelled in the extension if it had.
 //   node test/mcp-offline.mjs
 import fs from 'node:fs';
 import os from 'node:os';
@@ -186,6 +188,105 @@ await test('tabs_close_mcp without tabId is refused before anything reaches Fire
   };
   const r = await call('tabs_close_mcp', {});
   expect(r.isError && /tabId/.test(r.text) && !closed, r.text);
+});
+
+// ---------- cancelled calls (the AI client's own tool timeout, then usually a retry) ----------
+/** What the fake extension received: requests for `tool` (all if omitted), and cancels. */
+const got = (from, tool) => helper.frames.slice(from).map(f => JSON.parse(f)).filter(m => (tool ? m.type === 'request' && m.tool === tool : m.type === 'request'));
+const cancels = (from) => helper.frames.slice(from).map(f => JSON.parse(f)).filter(m => m.type === 'cancel').map(m => m.id);
+const until = async (cond, ms = 5000) => {
+  for (let i = 0; i < ms / 25 && !cond(); i++)
+    await sleep(25);
+  return cond();
+};
+/** A call the test can cancel, the way a client does when its tool timeout fires. */
+const cancellable = (c, name, args) => {
+  const ac = new AbortController();
+  const done = c.callTool({ name, arguments: args }, undefined, { signal: ac.signal }).then(() => 'answered', () => 'gave up');
+  return { cancel: () => ac.abort(), done };
+};
+/** A fake extension whose form_input waits (a permission window) until release(). */
+const gated = () => {
+  let release;
+  const gate = new Promise((r) => { release = r; });
+  answer = async (tool) => {
+    if (tool === 'form_input')
+      await gate;
+    return tool === '_status' ? STATUS : text(`ok ${tool}`);
+  };
+  return release;
+};
+
+await test('a call cancelled while it waits behind another one on the same tab is never sent to Firefox', async () => {
+  const release = gated();
+  const from = helper.frames.length;
+  const first = call('form_input', { ref: 'e1', value: 'a', tabId: 1 });
+  expect(await until(() => got(from, 'form_input').length === 1), 'the first call never reached the extension');
+  const second = cancellable(client, 'computer', { action: 'left_click', ref: 'e2', tabId: 1 });
+  await sleep(200);
+  second.cancel();
+  expect(await second.done === 'gave up', 'the cancelled call was answered');
+  await sleep(200); // the cancellation reaches the MCP server before the first call finishes
+  release();
+  expect(!(await first).isError, 'the first call failed');
+  const r = await call('find', { query: 'x', tabId: 1 }); // the tab's queue still works
+  expect(!r.isError && /ok find/.test(r.text), r.text);
+  expect(got(from, 'computer').length === 0, 'the cancelled click reached Firefox: ' + JSON.stringify(got(from, 'computer')));
+  expect(cancels(from).length === 0, 'a cancel was sent for a request that was never sent');
+});
+
+await test('a call cancelled while Firefox works on it: the extension is told which request, and the next call is not held up', async () => {
+  const release = gated();
+  const from = helper.frames.length;
+  const c = cancellable(client, 'form_input', { ref: 'e1', value: 'a', tabId: 1 });
+  expect(await until(() => got(from, 'form_input').length === 1), 'the call never reached the extension');
+  const id = got(from, 'form_input')[0].id;
+  c.cancel();
+  expect(await until(() => cancels(from).length === 1), 'no cancel reached the extension');
+  expect(cancels(from)[0] === id, `cancel for ${cancels(from)[0]}, the request was ${id}`);
+  const r = await call('find', { query: 'x', tabId: 1 }); // while the cancelled request is still open in the extension
+  expect(!r.isError && /ok find/.test(r.text), r.text);
+  release(); // an older extension answers anyway: the helper has nowhere to send it, and nothing breaks
+  await sleep(200);
+  expect((await call('find', { query: 'y', tabId: 1 })).text.includes('ok find'), 'the server stopped answering after a late response');
+  expect(cancels(from).length === 1, 'more than one cancel: ' + cancels(from));
+});
+
+await test('browser_batch cancelled during a step: that step is cancelled in Firefox and the later steps are never sent', async () => {
+  const release = gated();
+  const from = helper.frames.length;
+  const c = cancellable(client, 'browser_batch', { tabId: 1, actions: [
+    { tool: 'form_input', args: { ref: 'e1', value: 'a' } },
+    { tool: 'computer', args: { action: 'left_click', ref: 'e2' } },
+    { tool: 'find', args: { query: 'z' } },
+  ] });
+  expect(await until(() => got(from, 'form_input').length === 1), 'the first step never reached the extension');
+  c.cancel();
+  expect(await until(() => cancels(from).length === 1), 'no cancel reached the extension');
+  expect(cancels(from)[0] === got(from, 'form_input')[0].id, 'cancel for another request');
+  release();
+  await sleep(400);
+  const later = got(from).filter(m => m.tool === 'computer' || m.tool === 'find');
+  expect(later.length === 0, 'later steps reached Firefox: ' + JSON.stringify(later));
+});
+
+await test('an AI client that disconnects with a call outstanding: the extension is told to cancel it', async () => {
+  const release = gated();
+  const transport2 = new StdioClientTransport({ command: process.execPath, args: [CLI, 'mcp'], env: { ...process.env, FOXWRIGHT_HOME: home, FOXWRIGHT_TRUSTED: '0' }, stderr: 'inherit' });
+  const client2 = new Client({ name: 'offline-test-2', version: '0' });
+  await client2.connect(transport2);
+  const from = helper.frames.length;
+  const c = cancellable(client2, 'form_input', { ref: 'e1', value: 'a', tabId: 1 });
+  expect(await until(() => got(from, 'form_input').length === 1), 'the call never reached the extension');
+  const id = got(from, 'form_input')[0].id;
+  await client2.close(); // the AI client quit: its MCP server exits and its helper connection closes
+  await c.done;
+  expect(await until(() => cancels(from).includes(id)), `no cancel for request ${id}: ${cancels(from)}`);
+  release();
+  // The other AI client is unaffected, and a cancel can only name the sender's own requests.
+  const r = await call('find', { query: 'x', tabId: 1 });
+  expect(!r.isError && /ok find/.test(r.text), r.text);
+  expect(cancels(from).length === 1, 'cancels: ' + cancels(from));
 });
 
 await client.close();

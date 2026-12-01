@@ -2,6 +2,8 @@
 //  - the extension never saves settings before it has loaded them (it would store the defaults over
 //    the user's approved sites, access mode and Stop);
 //  - the first tab made for the agent is reported, whatever startup's own group lookup does;
+//  - an extension update is held back only while the agent is busy;
+//  - a permission question whose call was cancelled closes without the action happening;
 //  - the helper keeps running when it can't write its log.
 //
 //   node test/startup-guards.mjs        (needs `npm run build` for the helper part)
@@ -96,6 +98,45 @@ await test('a tab made for the agent is reported even when a slower group lookup
   expect(tabs.length === 1 && tabs[0].id === 11, `tabs_context_mcp would report: ${JSON.stringify(tabs)}`);
   expect(state.groupId === 5, `the group id was forgotten: ${state.groupId}`);
   expect((await groupTabs()).length === 1, 'the next listing lost the tab');
+});
+
+await test('an extension update waits while the agent is busy, and never longer than 4 hours', async () => {
+  const { shouldApplyUpdate } = await import(path.join(root, 'src/background/update.js'));
+  const M = 60000, H = 60 * M, now = 10 * H;
+  const cases = [
+    [{ clients: 0, lastActivity: 0, since: now }, true, 'nobody connected, no tool call ever'],
+    [{ clients: 0, lastActivity: now - M, since: now }, false, 'a tool call a minute ago'],
+    [{ clients: 0, lastActivity: now - 2 * M, since: now - 5 * M }, true, 'two quiet minutes with nobody connected'],
+    [{ clients: 1, lastActivity: now - 29 * M, since: now - H }, false, 'a connected client that called 29 minutes ago'],
+    [{ clients: 1, lastActivity: now - 30 * M, since: now - H }, true, 'a connected client quiet for 30 minutes'],
+    [{ clients: 2, lastActivity: now - 1000, since: now - 4 * H + 1 }, false, 'busy, just under the 4 hour limit'],
+    [{ clients: 2, lastActivity: now - 1000, since: now - 4 * H }, true, 'busy, but held for 4 hours'],
+  ];
+  for (const [input, want, what] of cases)
+    expect(shouldApplyUpdate(now, input) === want, `${what}: expected ${want}`);
+});
+
+await test('a question the AI client no longer waits for is closed unanswered; an older one stays open', async () => {
+  const removed = [];
+  let nextWin = 100;
+  Object.assign(globalThis.browser.windows, {
+    create: async () => ({ id: nextWin++ }),
+    remove: async (id) => { removed.push(id); },
+  });
+  const { askSite, abandonPrompts } = await import(path.join(root, 'src/background/prompt.js'));
+  const older = askSite({ type: 'site', origin: 'https://older.test' });
+  await sleep(20);
+  const since = Date.now();
+  await sleep(5);
+  const waiting = askSite({ type: 'site', origin: 'https://cancelled.test' });
+  await sleep(20); // the windows have opened
+  abandonPrompts(since);
+  const got = await Promise.race([waiting, sleep(500).then(() => 'still open')]);
+  expect(got?.answer === 'timeout', `the cancelled call's question: ${JSON.stringify(got)}`);
+  expect(removed.length === 1, `windows closed: ${JSON.stringify(removed)}`);
+  expect(await Promise.race([older, sleep(50).then(() => 'still open')]) === 'still open', 'a question asked before the cancelled call was closed too');
+  abandonPrompts(0); // tidy up: close the other one, so no timer keeps this test alive
+  await older;
 });
 
 await test('the helper keeps running when its log can\'t be written', async () => {

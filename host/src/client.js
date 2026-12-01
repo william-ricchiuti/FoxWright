@@ -4,6 +4,9 @@ import { socketPath } from './paths.js';
 import { socketFor } from './browsers.js';
 import { AUTH_VERSION, OLD_HELPER_MSG, MAX_LINE, MAX_HANDSHAKE, readToken, tokenPath, nonce, proof, sameMac, b64, SecureChannel } from './auth.js';
 
+// The AI client stopped waiting for a tool call (notifications/cancelled, or its own timeout).
+export const CANCELLED_MSG = 'Cancelled: the AI client stopped waiting for this call, so Foxwright did not carry on with it. If you still want it, check the page (read_page or a screenshot) and call it again.';
+
 export class HelperClient {
   /** path: a specific helper socket. browserId: follow that Firefox profile (by its registry
    *  entry, so it survives restarts). Neither: the shared socket (the first Firefox connected). */
@@ -181,21 +184,45 @@ export class HelperClient {
     return this.connecting;
   }
 
-  async send(obj, timeoutMs) {
+  /**
+   * signal: the AI client's cancellation of the tool call this belongs to. Once it has fired,
+   * nothing is sent; if it fires while Firefox is working on the request, the helper is told
+   * ({ type: 'cancel', id }, which an older helper ignores) and the wait ends.
+   */
+  async send(obj, timeoutMs, signal) {
+    if (signal?.aborted)
+      throw new Error(CANCELLED_MSG);
     await this.connect();
+    if (signal?.aborted)
+      throw new Error(CANCELLED_MSG);
     const id = this.nextId++;
     return new Promise((resolve, reject) => {
+      const onAbort = () => {
+        const p = this.pending.get(id);
+        if (!p)
+          return;
+        this.pending.delete(id);
+        clearTimeout(p.timer);
+        this.write({ type: 'cancel', id });
+        reject(new Error(CANCELLED_MSG));
+      };
+      const settle = (fn) => (v) => {
+        signal?.removeEventListener('abort', onAbort);
+        fn(v);
+      };
       const timer = setTimeout(() => {
         this.pending.delete(id);
+        signal?.removeEventListener('abort', onAbort);
         reject(new Error(`Firefox did not answer within ${Math.round(timeoutMs / 1000)}s. The action may still have happened: check the page (read_page or a screenshot) before retrying.`));
       }, timeoutMs);
-      this.pending.set(id, { resolve, reject, timer });
+      this.pending.set(id, { resolve: settle(resolve), reject: settle(reject), timer });
+      signal?.addEventListener('abort', onAbort, { once: true });
       this.write({ ...obj, id });
     });
   }
 
-  call(tool, args = {}, timeoutMs = 180000) {
-    return this.send({ type: 'request', tool, args }, timeoutMs);
+  call(tool, args = {}, timeoutMs = 180000, signal) {
+    return this.send({ type: 'request', tool, args }, timeoutMs, signal);
   }
 
   status() {

@@ -2,7 +2,7 @@
 /* global browser */
 import { state, saveSettings, pruneTimed } from './state.js';
 import { askSite } from './prompt.js';
-import { docTypes } from './netlog.js';
+import { docTypes, bareUrl } from './netlog.js';
 
 const GROUP_TITLE = 'Foxwright';
 const hasGroups = () => typeof browser.tabs.group === 'function' && !!browser.tabGroups;
@@ -579,6 +579,7 @@ function withTimeout(p, ms, what) {
 // navigates, navigate itself) still gets its dialogs answered automatically.
 const agentActivity = new Map(); // tabId -> time of the last agent command
 export function noteAgentActivity(tabId) {
+  state.lastActivity = Date.now(); // every tool call, with or without a tab (update.js waits for quiet)
   if (typeof tabId === 'number')
     agentActivity.set(tabId, Date.now());
 }
@@ -619,6 +620,46 @@ export async function injectPageHooks(tabId, frameId = 0) {
   }
 }
 
+const inContainer = tab => !!tab.cookieStoreId && tab.cookieStoreId !== 'firefox-default';
+
+/**
+ * What kind of document a tab that can't be scripted shows, when the response that loaded it
+ * wasn't seen: the tab was dragged into the group, restored with Firefox, opened by a link, or
+ * loaded before the event page last restarted. Asks the server for the same address again and
+ * reads the content type, under the rules of get_page_text's PDF download (tools.js
+ * refetchTabDocument; keep the two in step): http(s) only, the site already approved, never a
+ * container or private tab (the background page only has the default cookies), GET, redirects
+ * not followed. Returns null when it may not ask or got no answer (a real error page).
+ */
+async function probeDocType(tab) {
+  const o = originOf(tab.url);
+  if (!/^https?:/i.test(tab.url) || !o || !isAllowed(o) || tab.incognito || inContainer(tab))
+    return null;
+  const stop = new AbortController();
+  const timer = setTimeout(() => stop.abort(), 5000);
+  try {
+    // force-cache: the copy Firefox shows is usually still in its cache, so no new download.
+    const r = await fetch(tab.url, { credentials: 'include', cache: 'force-cache', redirect: 'error', signal: stop.signal });
+    if (!r.ok)
+      return null;
+    let type = (r.headers.get('content-type') || '').toLowerCase();
+    if (!/pdf|json/.test(type) && r.body) {
+      // Firefox also opens its viewer for PDFs sent under a generic type: look at the first bytes.
+      const { value } = await r.body.getReader().read();
+      if (value && String.fromCharCode(...value.subarray(0, 5)) === '%PDF-')
+        type = 'application/pdf';
+    }
+    const doc = { type, method: 'GET', url: bareUrl(tab.url) };
+    docTypes.set(tab.id, doc);
+    return doc;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+    stop.abort(); // the headers (and first bytes) were all that was needed: drop the rest
+  }
+}
+
 export async function ensureContent(tabId, frameId = 0) {
   try {
     const r = await withTimeout(browser.tabs.sendMessage(tabId, { foxwright: true, cmd: 'ping', prefix: framePrefix(tabId, frameId) }, { frameId }), 1500, 'ping');
@@ -636,13 +677,14 @@ export async function ensureContent(tabId, frameId = 0) {
       const t = await browser.tabs.get(tabId);
       if (await hostAccessRevoked(t.url))
         throw hostAccessError(t.url);
-      const doc = docTypes.get(tabId) || { type: '', method: 'GET' };
+      const seen = docTypes.get(tabId);
+      const doc = (seen && seen.url === bareUrl(t.url) ? seen : await probeDocType(t)) || { type: '', method: 'GET' };
       const ct = doc.type;
       if (/json/.test(ct))
         throw Object.assign(new Error(`Tab ${tabId} shows a JSON response in Firefox's built-in JSON viewer, which extensions can't read or screenshot. ${doc.method === 'GET' ? 'get_page_text can re-fetch it.' : `It was the answer to a ${doc.method} request, so it can't be re-fetched.`} To read JSON pages directly, the user can set devtools.jsonview.enabled = false in about:config.`), { jsonViewer: doc.method === 'GET' });
       if (/pdf/.test(ct))
         throw new Error(`Tab ${tabId} shows a PDF in Firefox's built-in PDF viewer, which extensions can't read or screenshot. Use get_page_text to read its text (it supports query and offset).`);
-      throw new Error(`Tab ${tabId} is showing a Firefox error or internal page${t.title ? ` ("${t.title}")` : ''} for ${t.url}, which extensions can't read. The site may be down or unreachable; check the URL or try navigating again.`);
+      throw new Error(`Tab ${tabId} is showing a Firefox error or internal page${t.title ? ` ("${t.title}")` : ''} for ${t.url}, which extensions can't read. The site may be down or unreachable; check the URL or try navigating again.${inContainer(t) ? ' (If it is a PDF or JSON document: Foxwright can\'t tell in a Firefox container tab; ask the user to open it in a normal tab.)' : ''}`);
     }
     throw e;
   }

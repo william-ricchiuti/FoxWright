@@ -4,8 +4,8 @@
 import { state } from './state.js';
 import { logQuestion } from './actionlog.js';
 
-const pending = new Map(); // id -> { req, resolve, windowId, timer }
-const byKey = new Map(); // dedupe identical concurrent asks -> promise
+const pending = new Map(); // id -> { req, resolve, windowId, timer, at }
+const byKey = new Map(); // dedupe identical concurrent asks -> { p: promise, entry }
 const PROMPT_URL = () => browser.runtime.getURL('prompt/prompt.html');
 
 export function isPromptSender(sender) {
@@ -66,12 +66,16 @@ function ask(req) {
   req = tidyRequest(req);
   // Consequential-action confirmations are about one element, never shared between calls.
   const key = req.type === 'upload' || req.type === 'action' ? null : `${req.type}:${req.origin}`;
-  if (key && byKey.has(key))
-    return byKey.get(key);
+  if (key && byKey.has(key)) {
+    const open = byKey.get(key);
+    open.entry.at = Date.now(); // another request now waits on it too (see abandonPrompts)
+    return open.p;
+  }
   const id = Math.random().toString(36).slice(2) + Date.now().toString(36);
   logQuestion(req, 'asked');
+  const entry = { req, resolve: null, windowId: null, timer: null, at: Date.now() };
   const p = new Promise((resolve) => {
-    const entry = { req, resolve, windowId: null, timer: null };
+    entry.resolve = resolve;
     pending.set(id, entry);
     entry.timer = setTimeout(() => finish(id, 'timeout'), state.promptTimeoutMs);
     const height = { upload: 420, pair: 330, action: 440, upgrade: 380 }[req.type] || 410;
@@ -84,7 +88,7 @@ function ask(req) {
       .catch(() => finish(id, 'dismissed'));
   });
   if (key) {
-    byKey.set(key, p);
+    byKey.set(key, { p, entry });
     p.finally(() => byKey.delete(key));
   }
   return p;
@@ -136,6 +140,20 @@ export function denyAllPrompts() {
     if (e.windowId != null)
       browser.windows.remove(e.windowId).catch(() => {});
     finish(id, 'deny');
+  }
+}
+
+/**
+ * The AI client gave up on a request that started running at `since` (it cancelled the call or
+ * disconnected): close the questions that request may be waiting on, as not answered, so its
+ * action doesn't happen when the person answers later. Those are the questions asked, or joined
+ * by another request, since it started; with several requests running at once that can include
+ * another request's question, which then reports a timeout and can be asked again.
+ */
+export function abandonPrompts(since) {
+  for (const [id, e] of [...pending]) {
+    if (e.at >= since)
+      finish(id, 'timeout');
   }
 }
 

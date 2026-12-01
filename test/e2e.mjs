@@ -852,6 +852,55 @@ async function main() {
     expect(i.isError && /no text layer/.test(i.text), i.text);
   });
 
+  await test('a PDF the agent did not navigate to (opened in a new tab by a link) is recognised and read', async () => {
+    await nav('/pdf-link.html');
+    const { ref } = await refFor('Open the PDF in a new tab', 'link');
+    await call('computer', { action: 'left_click', ref });
+    let other, ctx;
+    for (let i = 0; i < 25 && !other; i++) {
+      await new Promise(r => setTimeout(r, 200));
+      ctx = await h.call('tabs_context_mcp', {});
+      other = [...ctx.text.matchAll(/tabId (\d+):.*from=link/g)].map(m => Number(m[1]))[0];
+    }
+    expect(other, 'the PDF tab should be in the Foxwright group:\n' + ctx.text);
+    try {
+      // The new tab may still be loading: wait until it shows the viewer.
+      let rp;
+      for (let i = 0; i < 25; i++) {
+        rp = await h.call('read_page', { tabId: other });
+        if (rp.isError && /built-in PDF viewer/.test(rp.text))
+          break;
+        await new Promise(r => setTimeout(r, 200));
+      }
+      expect(rp.isError && /built-in PDF viewer/.test(rp.text) && /get_page_text/.test(rp.text) && !/may be down/.test(rp.text), rp.text);
+      const shot = await h.call('computer', { tabId: other, action: 'screenshot' });
+      expect(shot.isError && /built-in PDF viewer/.test(shot.text), shot.text);
+      const t = await h.call('get_page_text', { tabId: other });
+      expect(!t.isError && /Source: PDF, 1 page/.test(t.text) && t.text.includes('The quick brown fox jumps over the lazy dog.'), t.text.slice(0, 800));
+    } finally {
+      await h.call('tabs_close_mcp', { tabId: other });
+    }
+  });
+
+  await test('a failed navigation after a PDF is reported as an error page, not as a PDF', async () => {
+    await nav('/pdf/simple.pdf');
+    // A port nothing listens on: Firefox shows its "Unable to connect" page.
+    const dead = await new Promise((resolve) => {
+      const srv = net.createServer();
+      srv.listen(0, '127.0.0.1', () => {
+        const { port } = srv.address();
+        srv.close(() => resolve(port));
+      });
+    });
+    const r = await h.call('navigate', { tabId, url: `http://127.0.0.1:${dead}/gone.pdf` });
+    expect(r.isError && /error or internal page/.test(r.text) && !/PDF viewer/.test(r.text), r.text);
+    const rp = await h.call('read_page', { tabId });
+    expect(rp.isError && /error or internal page/.test(rp.text) && !/PDF viewer/.test(rp.text), rp.text);
+    const t = await h.call('get_page_text', { tabId });
+    expect(t.isError && /error or internal page/.test(t.text) && !/shows a PDF/.test(t.text), t.text);
+    await nav('/basic.html');
+  });
+
   await test('javascript_tool: a slow async script times out but the page stays usable', async () => {
     if (h.isStore)
       return; // javascript_tool only exists in the Full build

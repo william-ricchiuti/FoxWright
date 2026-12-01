@@ -138,11 +138,27 @@ function noteOldClient() {
 }
 const helloAck = () => ({ type: 'hello-ack', error: serverError, version: VERSION, doctorReport: true, oldClient: oldClientAt || undefined });
 
+/**
+ * Forget a request nobody waits for any more, and tell the extension, so it doesn't run it later
+ * (it may be waiting in a tab's queue or on a permission window). An older extension
+ * ignores the message and carries on as before.
+ */
+function cancelPending(gid) {
+  pending.delete(gid);
+  writeToExtension({ type: 'cancel', id: gid });
+}
+
 function onClientMessage(clientId, msg) {
   if (msg.type === 'request') {
     const gid = nextId++;
     pending.set(gid, { clientId, id: msg.id });
     writeToExtension({ type: 'request', id: gid, tool: msg.tool, args: msg.args || {} });
+  } else if (msg.type === 'cancel') {
+    // The AI client gave up on a request this connection made (msg.id is this client's own id,
+    // so it can't name another client's request). Its answer has nowhere to go any more.
+    for (const [gid, p] of pending)
+      if (p.clientId === clientId && p.id === msg.id)
+        cancelPending(gid);
   } else if (msg.type === 'status') {
     sendClient(clientId, { type: 'status', id: msg.id, extension: extensionInfo, helper: { version: VERSION }, clients: clientCount(), pid: process.pid, browser: { ...browserInfo, primary: ownsSocket }, oldClientAt: oldClientAt || undefined });
   } else if (msg.type === 'bidi') {
@@ -370,7 +386,7 @@ function onClientSocket(socket) {
     clients.delete(clientId);
     for (const [gid, p] of pending)
       if (p.clientId === clientId)
-        pending.delete(gid);
+        cancelPending(gid);
     if (c.chan) {
       log(`client ${clientId} disconnected`);
       broadcastClientCount();
