@@ -86,6 +86,21 @@ await test('launcherNodes reads the new launcher layout and the single path of 0
   expect(S.launcherNodes('@echo off\r\n"C:\\Program Files\\nodejs\\node.exe" "C:\\Users\\a\\.foxwright\\app\\foxwright.mjs" host %*\r\n')[0] === 'C:\\Program Files\\nodejs\\node.exe', 'old .bat');
 });
 
+await test('Windows launcher: the helper and the log are named relative to the launcher (%~dp0), so a non-ASCII profile path is never written', () => {
+  const dir = 'C:\\Users\\José\\.foxwright';
+  const node = 'C:\\Program Files\\nodejs\\node.exe';
+  const text = S.launcherScript([node], `${dir}\\app\\foxwright.mjs`, `${dir}\\helper.log`, { win: true, dir });
+  const lines = text.split('\r\n');
+  expect(lines.includes('"%FW_NODE%" "%~dp0app\\foxwright.mjs" host %*'), text);
+  expect(lines.some(l => l.startsWith('>>"%~dp0helper.log" echo ')), text);
+  expect(!/[^\x00-\x7f]/.test(text) && !text.includes('Users'), `a profile path is in the launcher:\n${text}`);
+  expect(/npx foxwright-firefox@latest setup/.test(text), text);
+  expect(JSON.stringify(S.launcherNodes(text)) === JSON.stringify([node]), 'launcherNodes');
+  // Paths outside the launcher's folder (FOXWRIGHT_HOME elsewhere, tests) are written out as before.
+  const other = S.launcherScript([node], 'D:\\fw\\app\\foxwright.mjs', 'D:\\100%\\helper.log', { win: true, dir });
+  expect(other.includes('"%FW_NODE%" "D:\\fw\\app\\foxwright.mjs" host %*') && other.includes('>>"D:\\100%%\\helper.log" echo '), other);
+});
+
 await test('parseProcessList finds this user\'s Firefox (macOS ps and Windows tasklist output), sandboxKind spots Snap/Flatpak', () => {
   const uid = 501;
   const ps = `  1 0 /sbin/launchd\n 900 ${uid} /Applications/Firefox Nightly.app/Contents/MacOS/firefox\n 901 ${uid} /Applications/Firefox.app/Contents/MacOS/plugin-container\n 902 502 /Applications/Firefox.app/Contents/MacOS/firefox\n 903 ${uid} /usr/bin/firefoxpwa`;
@@ -117,7 +132,7 @@ await test('doctor on a computer where setup never ran says so, and what to run'
   const sb = sandbox();
   const r = sb.run(['doctor']);
   expect(r.code === 1, r.out);
-  expect(/isn't set up/.test(r.out) && /Run: npx foxwright-firefox setup/.test(r.out), r.out);
+  expect(/isn't set up/.test(r.out) && /Run: npx foxwright-firefox@latest setup/.test(r.out), r.out);
   expect(/This command: foxwright \d+\.\d+\.\d+/.test(r.out), r.out);
   expect(!fs.existsSync(path.join(sb.home, '.foxwright')), 'doctor must not create ~/.foxwright');
 });
@@ -256,6 +271,72 @@ await test('Claude Desktop config that is not valid JSON is left alone, and a ba
   expect(fs.readFileSync(cfg + '.bak', 'utf8') === original, 'the backup is not the original');
   sb.run(['setup', '--claude-desktop']);
   expect(fs.readFileSync(cfg + '.bak', 'utf8') === original, 'a second run replaced the backup of the original');
+});
+
+await test('setup refuses to replace a newer installed helper, and changes nothing', () => {
+  const sb = sandbox();
+  expect(sb.run(['setup']).code === 0, 'setup');
+  const app = path.join(sb.home, '.foxwright/app/foxwright.mjs');
+  const newer = 'console.log("99.0.0");\n'; // setup and doctor ask the installed file for its version
+  fs.writeFileSync(app, newer);
+  const launcher = fs.readFileSync(sb.launcher, 'utf8');
+  fs.writeFileSync(sb.launcher, launcher + '# marker\n');
+  const r = sb.run(['setup', '--claude-desktop']);
+  expect(r.code === 1, `exit ${r.code}\n${r.out}`);
+  expect(/installed Foxwright helper \(99\.0\.0\) is newer than this command \(\d+\.\d+\.\d+\)/.test(r.out) && r.out.includes('npx foxwright-firefox@latest setup --claude-desktop'), r.out);
+  expect(fs.readFileSync(app, 'utf8') === newer, 'the newer helper was replaced');
+  expect(fs.readFileSync(sb.launcher, 'utf8') === launcher + '# marker\n', 'the launcher was rewritten');
+  expect(!/Installed helper/.test(r.out), r.out);
+  // An older installed helper is replaced as before.
+  fs.writeFileSync(app, 'console.log("0.6.9");\n');
+  const up = sb.run(['setup']);
+  expect(up.code === 0 && fs.readFileSync(app, 'utf8') !== 'console.log("0.6.9");\n', up.out);
+});
+
+await test('Claude Desktop entry with a Node.js that is gone: doctor reports it, and any setup run repairs it', () => {
+  const sb = sandbox();
+  const cfgDir = isMac ? path.join(sb.home, 'Library/Application Support/Claude') : path.join(sb.home, '.config/Claude');
+  const cfg = path.join(cfgDir, 'claude_desktop_config.json');
+  const read = () => JSON.parse(fs.readFileSync(cfg, 'utf8'));
+  const problems = (out) => Number(/(\d+) problem\(s\) found/.exec(out)?.[1]);
+  // Without an entry, a plain setup neither creates the file nor mentions Claude Desktop.
+  let r = sb.run(['setup']);
+  expect(r.code === 0 && !fs.existsSync(cfg) && !/Updated Foxwright's entry/.test(r.out), r.out);
+  fs.mkdirSync(cfgDir, { recursive: true });
+  fs.writeFileSync(cfg, JSON.stringify({ mcpServers: { other: { command: 'x' } } }));
+  r = sb.run(['setup']);
+  expect(!read().mcpServers.foxwright && !/Updated Foxwright's entry/.test(r.out), 'setup without a flag added an entry:\n' + r.out);
+  expect(sb.run(['setup', '--claude-desktop']).code === 0, 'setup --claude-desktop');
+  const good = read().mcpServers.foxwright;
+  let d = sb.run(['doctor']);
+  const before = problems(d.out);
+  expect(/Claude Desktop starts Foxwright with /.test(d.out) && !/which is gone/.test(d.out), d.out);
+  // As after an nvm upgrade: the Node.js the entry names no longer exists.
+  const gone = path.join(sb.home, 'nvm/versions/node/v20.1.0/bin/node');
+  const stale = { mcpServers: { other: { command: 'x' }, foxwright: { ...good, command: gone, env: { A: '1' } } } };
+  fs.writeFileSync(cfg, JSON.stringify(stale));
+  d = sb.run(['doctor']);
+  expect(d.code === 1 && d.out.includes(`Claude Desktop's Foxwright entry starts ${gone}, which is gone`) && d.out.includes('npx foxwright-firefox@latest setup --claude-desktop'), d.out);
+  expect(problems(d.out) === before + 1, `problems: ${before} → ${problems(d.out)}\n${d.out}`);
+  const share = sb.run(['doctor', '--share']);
+  expect(share.code === 1 && /Claude Desktop entry's Node\.js: missing/.test(share.out) && !share.out.includes(sb.home), share.out);
+  r = sb.run(['setup']);
+  const now = read().mcpServers;
+  expect(r.code === 0 && /Updated Foxwright's entry in Claude Desktop/.test(r.out), r.out);
+  expect(now.foxwright.command === good.command && JSON.stringify(now.foxwright.args) === JSON.stringify(good.args) && now.foxwright.env.A === '1' && now.other, JSON.stringify(now));
+  expect(JSON.stringify(JSON.parse(fs.readFileSync(cfg + '.bak', 'utf8'))) === JSON.stringify(stale), 'no backup of the file as it was');
+  r = sb.run(['setup']);
+  expect(!/Updated Foxwright's entry/.test(r.out), 'a second run changed it again:\n' + r.out);
+  // An entry the user wrote by hand (it doesn't run the installed helper) is theirs: a plain setup leaves it.
+  const own = JSON.stringify({ mcpServers: { foxwright: { command: 'npx', args: ['-y', 'foxwright-firefox@latest', 'mcp'] } } });
+  fs.writeFileSync(cfg, own);
+  r = sb.run(['setup']);
+  expect(fs.readFileSync(cfg, 'utf8') === own && !/Updated Foxwright's entry/.test(r.out), `a hand-written entry was rewritten:\n${r.out}`);
+  // A file that can't be parsed is left alone.
+  const broken = '{ "mcpServers": { "foxwright": { "command": "/gone/node", }, } }';
+  fs.writeFileSync(cfg, broken);
+  r = sb.run(['setup']);
+  expect(r.code === 0 && fs.readFileSync(cfg, 'utf8') === broken, r.out);
 });
 
 await test('--help and unknown options change nothing', () => {

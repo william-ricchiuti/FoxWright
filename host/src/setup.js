@@ -15,7 +15,6 @@ const OLD_HOST_NAME = 'zenko';
 const OLD_REG_KEY = `HKCU\\Software\\Mozilla\\NativeMessagingHosts\\${OLD_HOST_NAME}`;
 const STORE_URL = 'https://addons.mozilla.org/firefox/addon/foxwright/';
 const CLIENTS_URL = 'https://github.com/william-ricchiuti/FoxWright/blob/main/docs/CLIENTS.md';
-const SETUP_CMD = 'npx foxwright-firefox setup';
 const VERSION = typeof __FOXWRIGHT_VERSION__ !== 'undefined' ? __FOXWRIGHT_VERSION__ : '0.0.0';
 // Colour only on a terminal, and never with NO_COLOR (https://no-color.org): AI agents, logs and
 // pasted output get plain text instead of escape codes.
@@ -254,10 +253,17 @@ export function mcpCommand() {
 }
 
 /** The launcher Firefox runs: tries each Node in turn, then `node` on PATH, else says why it can't start. */
-export function launcherScript(nodes, app = appScript(), log = logPath()) {
-  const noNode = `Foxwright: no Node.js found (tried ${nodes.join(', ')} and node on PATH). Install Node.js 20 or newer, then run: ${SETUP_CMD}`;
-  if (isWin) {
+export function launcherScript(nodes, app = appScript(), log = logPath(), { win = isWin, dir = path.dirname(wrapperPath()) } = {}) {
+  const noNode = `Foxwright: no Node.js found (tried ${nodes.join(', ')} and node on PATH). Install Node.js 20 or newer, then run: ${SETUP_LATEST}`;
+  if (win) {
     const bat = (s) => s.replace(/%/g, '%%');
+    // cmd.exe reads a .bat in the OEM code page, not UTF-8: a profile path like C:\Users\José written
+    // here would come out mangled. Files in the launcher's own folder are named relative to it
+    // instead (%~dp0 is that folder, ending in a backslash), so no profile path is written for them.
+    const own = (p) => {
+      const rel = path.win32.relative(dir, p);
+      return rel && !rel.startsWith('..') && !path.win32.isAbsolute(rel) ? `%~dp0${bat(rel)}` : bat(p);
+    };
     return [
       '@echo off',
       `rem Foxwright helper launcher, written by \`foxwright setup\` ${VERSION}. Firefox runs it to start the helper.`,
@@ -266,11 +272,11 @@ export function launcherScript(nodes, app = appScript(), log = logPath()) {
       ...nodes.map(n => `if not defined FW_NODE if exist "${bat(n)}" set "FW_NODE=${bat(n)}"`),
       'if not defined FW_NODE for %%I in (node.exe) do if not "%%~$PATH:I"=="" set "FW_NODE=%%~$PATH:I"',
       'if not defined FW_NODE goto nonode',
-      `"%FW_NODE%" "${bat(app)}" host %*`,
+      `"%FW_NODE%" "${own(app)}" host %*`,
       'exit /b %ERRORLEVEL%',
       ':nonode',
-      'echo Foxwright: no Node.js found. Install Node.js 20 or newer, then run npx foxwright-firefox setup 1>&2',
-      `>>"${bat(log)}" echo [%DATE% %TIME%] launcher: no Node.js found. Install Node.js 20 or newer, then run npx foxwright-firefox setup`,
+      `echo Foxwright: no Node.js found. Install Node.js 20 or newer, then run ${SETUP_LATEST} 1>&2`,
+      `>>"${own(log)}" echo [%DATE% %TIME%] launcher: no Node.js found. Install Node.js 20 or newer, then run ${SETUP_LATEST}`,
       'exit /b 127',
       '',
     ].join('\r\n');
@@ -572,6 +578,14 @@ export async function setup(flags) {
     process.exit(1);
   }
 
+  // Never put an older helper over a newer one: a bare `npx foxwright-firefox setup` can run a stale
+  // copy from the npx cache. Checked before anything is changed or stopped.
+  const newer = fs.existsSync(appScript()) ? installedVersion() : null;
+  if (compareVersions(newer, VERSION) === 1) {
+    console.error(`The installed Foxwright helper (${newer}) is newer than this command (${VERSION}), so nothing was changed. Run the newest setup instead:\n    ${[SETUP_LATEST, ...flags].join(' ')}\n(To go back to ${VERSION} on purpose, run \`npx foxwright-firefox uninstall\` first.)`);
+    process.exit(1);
+  }
+
   // 0. Foxwright used to be called Kitsune, then Zenko: remove those installs so they don't run side by side.
   //    Helpers of the install being replaced that a running Firefox still uses are stopped at the end.
   const hadInstall = fs.existsSync(appScript());
@@ -696,6 +710,26 @@ export async function setup(flags) {
         console.log(c.warn(`Couldn't add Foxwright to Claude Desktop (${e.message}). Add it to ${cfgPath} yourself (see below).`));
       }
     }
+  } else {
+    // No flag, but Claude Desktop already has a Foxwright entry: keep it pointing at the Node.js
+    // chosen now (a Node upgrade removes the old path). Never adds the entry or the file.
+    const cfgPath = claudeDesktopConfigPath();
+    try {
+      const { cfg } = readDesktopConfig(cfgPath);
+      const e = cfg?.mcpServers?.foxwright;
+      // Only an entry that runs our installed helper (what setup writes): one the user wrote by
+      // hand, for example with npx, is theirs and stays as it is.
+      const ours = e && typeof e === 'object' && Array.isArray(e.args) && e.args[0] === appScript();
+      if (ours && (e.command !== command || JSON.stringify(e.args) !== JSON.stringify(args))) {
+        const was = displayCmd([String(e.command), ...(Array.isArray(e.args) ? e.args.map(String) : [])]);
+        cfg.mcpServers.foxwright = { ...e, command, args };
+        backupOnce(cfgPath);
+        fs.writeFileSync(cfgPath, JSON.stringify(cfg, null, 2) + '\n');
+        console.log(c.ok(`Updated Foxwright's entry in Claude Desktop (${cfgPath}): it now starts ${displayCmd([command, ...args])} (was ${was}). Quit Claude Desktop completely and open it again to load it.`));
+      }
+    } catch (e) {
+      console.log(c.warn(`Couldn't update Foxwright's entry in Claude Desktop (${e.message}). Run: ${SETUP_LATEST} --claude-desktop`));
+    }
   }
   try {
     fs.writeFileSync(createdDirsFile(), JSON.stringify([...new Set([...readCreatedDirs(), ...created])], null, 2) + '\n');
@@ -724,7 +758,7 @@ sometimes days after a helper release (Mozilla reviews each one). An older exten
   // Every client's settings, unless setup just connected the one the person asked for.
   const clientSteps = hooked.length
     ? `  2. Restart ${hooked.join(' and ')} so it loads Foxwright.
-     Other AI apps (Codex, Cursor, VS Code, Gemini CLI, Windsurf, Zed): run ${c.b(SETUP_CMD)}
+     Other AI apps (Codex, Cursor, VS Code, Gemini CLI, Windsurf, Zed): run ${c.b(SETUP_LATEST)}
      without a flag to print their settings, or see ${CLIENTS_URL}`
     : `  2. Connect your AI app, then restart it:
      ${c.b('Claude Code:')}  ${claudeCodeCmd}
@@ -1061,7 +1095,7 @@ export async function doctor({ share = false } = {}) {
     if (old.length)
       bad(`Only an install from when Foxwright was called ${old.map(o => o.label).join(' / ')} is here (${old.map(o => o.dir).join(', ')}). The Foxwright extension (0.7 and newer) can't use it`, `Replace it with the Foxwright helper: ${SETUP_LATEST} (it removes the old install and moves its Claude entries over). Then restart your AI client.`);
     else
-      bad(`Foxwright isn't set up for this user (no helper at ${appScript()}, no registration at ${manifestFile()})`, `Run: ${SETUP_CMD}`);
+      bad(`Foxwright isn't set up for this user (no helper at ${appScript()}, no registration at ${manifestFile()})`, `Run: ${SETUP_LATEST}`);
     const ff = firefoxStatus();
     if (ff.running === false)
       detail(c.dim('  Firefox is not running.'));
@@ -1082,25 +1116,25 @@ export async function doctor({ share = false } = {}) {
   if (hasApp)
     ok(`Installed helper ${installed || '(version unknown)'} at ${appScript()}`);
   else
-    bad(`Helper missing: ${appScript()}`, `Re-run setup to reinstall the helper: ${SETUP_CMD}`);
+    bad(`Helper missing: ${appScript()}`, `Re-run setup to reinstall the helper: ${SETUP_LATEST}`);
   for (const f of doctorVersionFindings({ cmd: VERSION, installed }))
     warn(f.text, f.fix);
 
   if (manifest)
     ok(`Registered with Firefox: ${manifestFile()}`);
   else
-    bad(`Native-messaging registration ${manifestFile()} ${manifestError}`, `Re-run setup to register the helper with Firefox: ${SETUP_CMD}`);
+    bad(`Native-messaging registration ${manifestFile()} ${manifestError}`, `Re-run setup to register the helper with Firefox: ${SETUP_LATEST}`);
   if (manifest) {
     const permitsExtension = EXTENSION_IDS.every(id => manifest.allowed_extensions?.includes(id));
     report.push(`Registration allows the Foxwright extension: ${permitsExtension ? 'yes' : 'no'}`);
     const launcherExists = !!manifest.path && fs.existsSync(manifest.path);
     report.push(`Registered launcher: ${launcherExists ? 'found' : 'missing'}`);
     if (!permitsExtension)
-      bad('The registration does not allow the Foxwright extension IDs', `Re-run setup: ${SETUP_CMD}`);
+      bad('The registration does not allow the Foxwright extension IDs', `Re-run setup: ${SETUP_LATEST}`);
     if (!launcherExists)
-      bad(`The registration points at a launcher that doesn't exist: ${manifest.path}`, `Re-run setup: ${SETUP_CMD}`);
+      bad(`The registration points at a launcher that doesn't exist: ${manifest.path}`, `Re-run setup: ${SETUP_LATEST}`);
     else if (path.resolve(manifest.path) !== path.resolve(wrapperPath()))
-      warn(`The registration points at ${manifest.path}, not ${wrapperPath()}`, `Re-run setup: ${SETUP_CMD}`);
+      warn(`The registration points at ${manifest.path}, not ${wrapperPath()}`, `Re-run setup: ${SETUP_LATEST}`);
   }
   report.push(`Configured launcher Node.js: ${usable ? 'found' : nodes.length ? 'missing' : 'unknown'}`);
   // Don't execute binaries named by the launcher when preparing a shareable report.
@@ -1111,16 +1145,28 @@ export async function doctor({ share = false } = {}) {
       const v = nodeMajor(usable, os.homedir());
       const gone = nodes.slice(0, nodes.indexOf(usable));
       if (!v)
-        bad(`The launcher's Node.js ${usable} doesn't run`, `Re-run setup with a working Node.js 20+: ${SETUP_CMD}`);
+        bad(`The launcher's Node.js ${usable} doesn't run`, `Re-run setup with a working Node.js 20+: ${SETUP_LATEST}`);
       else if (v.major < 20)
-        bad(`The launcher's Node.js ${usable} is ${v.version}; Foxwright needs 20 or newer`, `Re-run setup with Node.js 20+: ${SETUP_CMD}`);
+        bad(`The launcher's Node.js ${usable} is ${v.version}; Foxwright needs 20 or newer`, `Re-run setup with Node.js 20+: ${SETUP_LATEST}`);
       else
         ok(`Launcher uses Node.js ${v.version} at ${usable}${gone.length ? ` (${gone.join(', ')} ${gone.length > 1 ? 'are' : 'is'} gone)` : ''}`);
     } else {
       const pathNode = which('node');
       bad(`The Node.js the launcher was set up with is gone: ${nodes.join(', ')} (an upgrade or a version-manager cleanup removes old Node versions)${pathNode ? `. It falls back to \`node\` on PATH (${pathNode}), but Firefox may not see the same PATH as your terminal` : ''}`,
-        `Re-run setup with the Node.js you have now, so the launcher points at it: ${SETUP_CMD}`);
+        `Re-run setup with the Node.js you have now, so the launcher points at it: ${SETUP_LATEST}`);
     }
+  }
+  // Claude Desktop starts the MCP server with the Node.js path setup wrote into its settings; an
+  // upgrade (nvm and the like) removes that path, and Claude Desktop then has no Foxwright tools.
+  const desktop = readDesktopConfig(claudeDesktopConfigPath()).cfg?.mcpServers?.foxwright;
+  if (desktop && typeof desktop.command === 'string' && path.isAbsolute(desktop.command)) {
+    const there = fs.existsSync(desktop.command);
+    report.push(`Claude Desktop entry's Node.js: ${there ? 'found' : 'missing'}`);
+    if (there)
+      ok(`Claude Desktop starts Foxwright with ${desktop.command}`);
+    else
+      bad(`Claude Desktop's Foxwright entry starts ${desktop.command}, which is gone (an upgrade or a version-manager cleanup removes old Node versions), so Claude Desktop can't start Foxwright`,
+        `Point Claude Desktop at the Node.js you have now: ${SETUP_LATEST} --claude-desktop . Then quit Claude Desktop completely and open it again.`);
   }
   if (isWin) {
     try {
@@ -1128,7 +1174,7 @@ export async function doctor({ share = false } = {}) {
       ok(`Registry key ${REG_KEY}`);
       report.push('Windows registry entry: found');
     } catch {
-      bad(`Registry key ${REG_KEY} missing`, `Re-run setup: ${SETUP_CMD}`);
+      bad(`Registry key ${REG_KEY} missing`, `Re-run setup: ${SETUP_LATEST}`);
       report.push('Windows registry entry: missing');
     }
   }
