@@ -1,6 +1,6 @@
 # addons.mozilla.org listing
 
-Copy these into the AMO developer hub when submitting the listed ("store") build. Updated for 0.8.1. AMO's description field takes a limited set of HTML/Markdown; the bold headings and lists below paste as they are.
+Copy these into the AMO developer hub when submitting the listed ("store") build. Updated for 0.8.2. AMO's description field takes a limited set of HTML/Markdown; the bold headings and lists below paste as they are.
 
 ## Name
 
@@ -50,6 +50,34 @@ Optional: start Firefox with `--remote-debugging-port=9222` and Foxwright sends 
 Foxwright was called Zenko until version 0.7.0, and Kitsune before 0.6.0.
 
 Source code, documentation and test results: https://github.com/william-ricchiuti/FoxWright
+
+## Release notes for 0.8.2 ("Version notes", shown to users)
+
+Paste into the version's release notes. Written for people using the add-on.
+
+```
+A fix release. No new permissions.
+
+Safer when the AI app gives up:
+- If your AI app stops waiting for an action (for example after its own time limit) or disconnects, Foxwright no longer carries that action out later. A permission window it was waiting on closes by itself, so a late "Allow" can't run something the agent has already retried.
+
+Your settings stay put:
+- Approved sites, "Allow all sites", "Ask before sending, buying or deleting" and Stop could be reset when Firefox started with a restored Foxwright tab group. Fixed.
+- An update to Foxwright now waits until the agent is idle instead of interrupting it mid-task.
+
+Reading and tabs:
+- PDF and JSON documents are recognised in tabs Foxwright didn't open itself (dragged into the group, opened by a link, or restored after a restart).
+- The first request after Firefox starts no longer says the Foxwright tab group is empty when a tab was just opened.
+- Read only: reading keys such as the arrow keys no longer change a form control that a page moves focus onto.
+- Dragging a tab out of the Foxwright group, or pressing Stop, while a permission window is open stops the action cleanly.
+
+Look:
+- The Foxwright logo replaces the old badge, which showed as an empty box on computers without Japanese fonts.
+
+Helper (run "npx foxwright-firefox@latest setup" once to update it):
+- Works for Windows user names with accents or other non-English letters.
+- Setup no longer replaces a Claude Desktop settings file it can't read, and no longer installs an older helper over a newer one.
+```
 
 ## Release notes for 0.8.1 ("Version notes", shown to users)
 
