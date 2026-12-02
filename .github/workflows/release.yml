@@ -1,57 +1,215 @@
 name: Release
 
-# Push a tag like v0.4.0 (after `node scripts/version.mjs bump 0.4.0` and a commit) to:
-#  - build and lint both extension builds, the source zip and the npm package
-#  - create a GitHub release with the zips and the CHANGELOG section as notes
-#  - if the AMO_JWT_ISSUER / AMO_JWT_SECRET secrets are set: sign the full build (unlisted) and attach the .xpi
-#  - if the NPM_TOKEN secret is set: publish foxwright-firefox to npm
-# The listed (store) build is still submitted by hand on addons.mozilla.org: docs/AMO-SUBMISSION.md.
+# Push a tag like v0.4.0 (after `node scripts/version.mjs bump 0.4.0` and a commit). One job per privilege:
+#  - build:          no secrets, read-only. Builds and lints both extension builds, the source zip,
+#                    the npm tarball and the release notes once; later jobs only use these files.
+#  - amo-sign:       (repo variable AMO_SIGN_FULL=true) signs the full build (unlisted) with the
+#                    AMO secrets of environment `amo`. If it fails, the release goes on without
+#                    the .xpi.
+#  - attest:         Sigstore build provenance for every released file.
+#  - github-release: GitHub release with the zips (and the signed .xpi).
+#  - amo-submit:     (repo variable AMO_SUBMIT=true) submits the store build and its source zip to
+#                    the listed channel on addons.mozilla.org; AMO reviews it before it goes live.
+#  - npm-publish:    (repo variable NPM_PUBLISH=true) publishes the built tarball to npm with
+#                    trusted publishing (OIDC, environment `npm`); npm adds provenance itself.
+# Verifying a release: docs/RELEASE.md.
 
 on:
   push:
     tags: ['v*']
 
-permissions:
-  contents: write
+permissions: {}
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
-  release:
+  build:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
-    env:
-      AMO_JWT_ISSUER: ${{ secrets.AMO_JWT_ISSUER }}
-      AMO_JWT_SECRET: ${{ secrets.AMO_JWT_SECRET }}
-      NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.version.outputs.version }}
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 22
-          registry-url: https://registry.npmjs.org
-      - name: Install
+      - name: Install (no install scripts)
         run: |
-          npm ci
-          npm ci --prefix host
+          npm ci --ignore-scripts
+          npm ci --ignore-scripts --prefix host
       - name: Tag matches the version in all three files
+        id: version
         run: |
           node scripts/version.mjs check
-          test "v$(node -p "require('./package.json').version")" = "$GITHUB_REF_NAME"
+          VERSION=$(node -p "require('./package.json').version")
+          test "v$VERSION" = "$GITHUB_REF_NAME"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
       - name: Build, lint and package
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
         run: |
           npm run build
-          npx web-ext lint --source-dir dist/store
+          npx --no-install web-ext lint --source-dir dist/store
           npm run package
           bash scripts/make-source-zip.sh
-          VERSION=$(node -p "require('./package.json').version")
-          awk -v v="$VERSION" '$0 ~ "^## "v" " {on=1; next} on && /^## / {exit} on' CHANGELOG.md > release-notes.md
+          mkdir out
+          cp dist/zips/*-"$VERSION".zip host/dist/foxwright.mjs out/
+          npm pack --ignore-scripts --pack-destination out ./host
+          awk -v v="$VERSION" '$0 ~ "^## "v" " {on=1; next} on && /^## / {exit} on' CHANGELOG.md > out/release-notes.md
+          node scripts/amo-metadata.mjs "$VERSION" out/amo-metadata.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release
+          path: out/
+          if-no-files-found: error
+          retention-days: 3
+          compression-level: 0
+
+  amo-sign:
+    needs: build
+    if: github.repository == 'william-ricchiuti/FoxWright' && vars.AMO_SIGN_FULL == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: amo
+    permissions:
+      contents: read
+    steps:
+      # Checkout only for the lockfile: web-ext and its dependencies come pinned, not resolved fresh.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+      - run: npm ci --ignore-scripts
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+          path: out
       - name: Sign the full build (unlisted)
-        if: env.AMO_JWT_ISSUER != ''
-        run: npx web-ext sign --channel=unlisted --source-dir dist/full --artifacts-dir dist/signed --api-key "$AMO_JWT_ISSUER" --api-secret "$AMO_JWT_SECRET"
+        env:
+          VERSION: ${{ needs.build.outputs.version }}
+          WEB_EXT_API_KEY: ${{ secrets.AMO_JWT_ISSUER }}
+          WEB_EXT_API_SECRET: ${{ secrets.AMO_JWT_SECRET }}
+        run: |
+          mkdir full
+          unzip -q "out/foxwright-full-$VERSION.zip" -d full
+          npx --no-install web-ext sign --channel=unlisted --source-dir full --artifacts-dir signed
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: signed
+          path: signed/*.xpi
+          if-no-files-found: error
+          retention-days: 3
+          compression-level: 0
+
+  attest:
+    needs: [build, amo-sign]
+    # Waits for amo-sign to attest its .xpi, but runs whether it succeeded, failed or was skipped.
+    if: ${{ !cancelled() && needs.build.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: out
+          merge-multiple: true
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            out/*.zip
+            out/*.tgz
+            out/*.xpi
+            out/foxwright.mjs
+
+  github-release:
+    needs: [build, attest]
+    if: ${{ !cancelled() && needs.attest.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: out
+          merge-multiple: true
+      # Draft first, publish after the assets are attached (required with immutable releases).
       - name: Create the GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" --title "Foxwright ${GITHUB_REF_NAME#v}" --notes-file release-notes.md dist/zips/*-"${GITHUB_REF_NAME#v}".zip $(ls dist/signed/*.xpi 2>/dev/null)
-      - name: Publish to npm
-        if: env.NODE_AUTH_TOKEN != ''
-        working-directory: host
-        run: npm publish --access public
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          shopt -s nullglob
+          gh release create "$GITHUB_REF_NAME" --verify-tag --draft \
+            --title "Foxwright $VERSION" --notes-file out/release-notes.md \
+            out/*.zip out/*.xpi
+          gh release edit "$GITHUB_REF_NAME" --draft=false
+
+  amo-submit:
+    needs: [build, github-release]
+    if: ${{ !cancelled() && needs.github-release.result == 'success' && github.repository == 'william-ricchiuti/FoxWright' && vars.AMO_SUBMIT == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: amo
+    permissions:
+      contents: read
+    steps:
+      # Checkout only for the lockfile: web-ext and its dependencies come pinned, not resolved fresh.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+      - run: npm ci --ignore-scripts
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+          path: out
+      # Listed submissions go to AMO review; --approval-timeout 0 returns once uploaded.
+      - name: Submit the store build (listed)
+        env:
+          VERSION: ${{ needs.build.outputs.version }}
+          WEB_EXT_API_KEY: ${{ secrets.AMO_JWT_ISSUER }}
+          WEB_EXT_API_SECRET: ${{ secrets.AMO_JWT_SECRET }}
+        run: |
+          mkdir store
+          unzip -q "out/foxwright-store-$VERSION.zip" -d store
+          npx --no-install web-ext sign --channel=listed --source-dir store \
+            --upload-source-code "out/foxwright-source-$VERSION.zip" \
+            --amo-metadata out/amo-metadata.json \
+            --approval-timeout 0 --artifacts-dir listed
+
+  npm-publish:
+    needs: [build, attest]
+    if: ${{ !cancelled() && needs.attest.result == 'success' && github.repository == 'william-ricchiuti/FoxWright' && vars.NPM_PUBLISH == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: npm
+    permissions:
+      id-token: write
+    steps:
+      # Node 24 bundles npm >= 11.5.1, needed for trusted publishing.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+          path: out
+      - name: Publish the attested tarball
+        env:
+          VERSION: ${{ needs.build.outputs.version }}
+        run: npm publish "./out/foxwright-firefox-$VERSION.tgz" --access public

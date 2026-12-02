@@ -37,6 +37,9 @@
 - The helper no longer exits when it can't write `helper.log` (full disk, or a `~/.foxwright` owned by another user after `sudo`).
 - `setup --help`, `uninstall --help` and `doctor --help` print the usage and do nothing else (before, `uninstall --help` uninstalled). An unknown option such as `setup --cursor` stops with a message instead of being ignored.
 
+**Releases**
+- Every released file (zips, signed `.xpi`, helper, npm tarball) has a signed build-provenance attestation, so you can check it was built from the tagged source by the release workflow: `gh attestation verify` (docs/RELEASE.md). Once set up (docs/RELEASE.md), npm releases can be published from CI with trusted publishing and npm provenance, and the store build can be submitted to AMO from CI.
+
 ## 0.8.1 (2026-11-17)
 
 A fix release, prepared with a five-part review before the 0.8 extension reaches the store: agents, upgrades, security, platforms and first-time setup. No new permissions and no new data collection.
