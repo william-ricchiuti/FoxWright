@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.8.2 (2026-12-02)
 
 **Look**
 - The popup, permission window, setup page and Activity page show the Foxwright logo instead of the old 狐 badge, which appeared as an empty box on computers without Japanese fonts. The pill on the page and the GIF watermark use the same logo and name.
