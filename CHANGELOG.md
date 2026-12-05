@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.8.3 (2026-12-05)
 
 **Look**
 - New logo everywhere: the orange pointer with a white tip from the addons.mozilla.org listing replaces the red fox-face tile in the toolbar, the Add-ons Manager, the popup, the permission window, the setup and Activity pages and the pill on the page.
