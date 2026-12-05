@@ -76,7 +76,8 @@ const loaded = new Promise(r => { markLoaded = r; });
 export async function loadSettings() {
   const local = await browser.storage.local.get({ mode: 'ask', allowed: [], allowedRead: [], browserId: '', browserName: '', paused: false, readOnly: [], timed: {}, confirmActions: false });
   state.browserId = /^[a-f0-9]{12}$/.test(local.browserId) ? local.browserId : [...crypto.getRandomValues(new Uint8Array(6))].map(b => b.toString(16).padStart(2, '0')).join('');
-  state.productName = cleanName((await browser.runtime.getBrowserInfo().catch(() => null))?.name) || 'Firefox';
+  // Never let the product name hold up loading the settings: fall back to "Firefox".
+  state.productName = cleanName(await Promise.resolve().then(() => browser.runtime?.getBrowserInfo?.()).then(i => i?.name, () => '')) || 'Firefox';
   // Before 0.8.3 every browser stored the default name "Firefox", so a Zen or LibreWolf profile
   // showed up as "Firefox" to the agent. Treat that stored default as unset.
   const stored = cleanName(local.browserName);
