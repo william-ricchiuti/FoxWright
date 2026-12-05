@@ -1,6 +1,6 @@
 # addons.mozilla.org listing
 
-Copy these into the AMO developer hub when submitting the listed ("store") build. Updated for 0.8.2. AMO's description field takes a limited set of HTML/Markdown; the bold headings and lists below paste as they are.
+Copy these into the AMO developer hub when submitting the listed ("store") build. Updated for 0.8.3. AMO's description field takes a limited set of HTML/Markdown; the bold headings and lists below paste as they are.
 
 ## Name
 
@@ -50,6 +50,24 @@ Optional: start Firefox with `--remote-debugging-port=9222` and Foxwright sends 
 Foxwright was called Zenko until version 0.7.0, and Kitsune before 0.6.0.
 
 Source code, documentation and test results: https://github.com/william-ricchiuti/FoxWright
+
+## Release notes for 0.8.3 ("Version notes", shown to users)
+
+Paste into the version's release notes. Written for people using the add-on.
+
+```
+A small release. No new permissions.
+
+New look:
+- A new Foxwright logo, the orange pointer from this page, in the toolbar, the Add-ons Manager, the popup, the permission window, the setup and Activity pages and the label on the page while the agent works.
+- Foxwright's own pages show the logo in their tab.
+
+Zen and other Firefox-based browsers:
+- Foxwright now tells your AI app the browser's own name, such as "Zen", instead of "Firefox". With two browsers connected, they no longer both show up as "Firefox". A name you set in the toolbar popup is kept.
+
+Helper (run "npx foxwright-firefox@latest setup" once to update it):
+- Setup and doctor recognise Zen: doctor no longer says Firefox isn't running when only Zen is open, and finds Foxwright installed in Zen.
+```
 
 ## Release notes for 0.8.2 ("Version notes", shown to users)
 
