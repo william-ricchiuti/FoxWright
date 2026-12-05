@@ -54,24 +54,19 @@ function foxMark(): SVGSVGElement {
   const NS = 'http://www.w3.org/2000/svg';
   const svg = document.createElementNS(NS, 'svg');
   svg.setAttribute('class', 'mark');
-  // The same drawing as extension/icons/foxwright.svg (the toolbar and store icon).
-  svg.setAttribute('viewBox', '4 4 56 56');
+  // The same drawing as extension/icons/foxwright.svg (the toolbar and store icon): an orange
+  // pointer with a white tip. The pill is dark, so the outline is light here instead of dark.
+  svg.setAttribute('viewBox', '12 4 42 56');
   svg.setAttribute('aria-hidden', 'true');
-  const tile = document.createElementNS(NS, 'rect');
-  for (const [k, v] of Object.entries({ x: '4', y: '4', width: '56', height: '56', rx: '13', fill: '#c8321b' }))
-    tile.setAttribute(k, v);
-  const path = (fill: string, d: string, opacity?: string) => {
+  const path = (fill: string, d: string) => {
     const p = document.createElementNS(NS, 'path');
-    p.setAttribute('fill', fill);
-    p.setAttribute('d', d);
-    if (opacity)
-      p.setAttribute('opacity', opacity);
+    for (const [k, v] of Object.entries({ fill, d, stroke: '#fbeee0', 'stroke-width': '3', 'stroke-linejoin': 'round' }))
+      p.setAttribute(k, v);
     return p;
   };
-  svg.append(tile,
-    path('#fbeee0', 'M12 12l13 13h14l13-13v21c0 12.2-9 22-20 22S12 45.2 12 33z'),
-    path('#c8321b', 'M20 31l9 5-9 2zM44 31l-9 5 9 2zM32 46l-4-3.4h8z'),
-    path('#1b1714', 'M17 17l6 6-5 1zM47 17l-6 6 5 1z', '.85'));
+  svg.append(
+    path('#d9481f', 'M15.5 7v44l11-10 7 16 7-3-7-16h15z'),
+    path('#fff', 'M15.5 7v20h21.3z'));
   return svg;
 }
 

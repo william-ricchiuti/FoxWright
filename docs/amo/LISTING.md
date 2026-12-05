@@ -128,7 +128,7 @@ ai, automation, mcp, claude, accessibility, developer-tools
 
 ## Screenshots (1280×800)
 
-Generated from the real UI by `node scripts/amo-screenshots.mjs`:
+Generated from the real UI by `node scripts/amo-screenshots.mjs`. AMO keeps the icon (`icon-128.png`, rendered from `extension/icons/foxwright.svg`), the summary and these screenshots apart from the uploaded extension: after changing any of them, run `node scripts/amo-listing.mjs` (or the "AMO listing" workflow) to update the listing. `--dry-run` shows the difference first.
 
 1. `screenshot-1-agent-working.png`: "The agent fills in a form; the orange glow and Stop button show which tab it's using."
 2. `screenshot-2-permission-window.png`: "You approve every site in a window the page and the agent can't touch."

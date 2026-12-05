@@ -55,7 +55,9 @@ function otherBrowsers() {
   if (process.platform === 'darwin') {
     const write = [['LibreWolf', path.join(home, 'Library', 'Application Support', 'LibreWolf')], ['Waterfox', path.join(home, 'Library', 'Application Support', 'Waterfox')]]
       .filter(([, base]) => has(base)).map(([name, base]) => [name, path.join(base, 'NativeMessagingHosts')]);
-    return { write, covered: [] };
+    // Zen keeps its profiles in its own folder but, like Firefox, reads Mozilla/NativeMessagingHosts.
+    const zen = path.join(home, 'Library', 'Application Support', 'zen');
+    return { write, covered: has(zen) ? [['Zen', path.join('~', 'Library', 'Application Support', 'zen')]] : [] };
   }
   const write = [];
   const covered = [];
@@ -69,6 +71,9 @@ function otherBrowsers() {
     else if (xdg && has(path.join(home, '.config', xdg)))
       covered.push([name, path.join('~', '.config', xdg)]);
   }
+  // Zen reads the Firefox registration in ~/.mozilla/native-messaging-hosts.
+  if (has(path.join(home, '.zen')))
+    covered.push(['Zen', path.join('~', '.zen')]);
   return { write, covered };
 }
 function extraManifestDirs() {
@@ -839,7 +844,7 @@ function pidAlive(pid) {
   }
 }
 
-const FIREFOX_NAMES = /^(firefox|firefox-bin|firefox-esr|librewolf|floorp|waterfox)(\.exe)?$/i;
+const FIREFOX_NAMES = /^(firefox|firefox-bin|firefox-esr|librewolf|floorp|waterfox|zen|zen-bin)(\.exe)?$/i;
 
 /**
  * Firefox-family processes from `ps -A -o pid=,uid=,comm=` (macOS) or `tasklist /fo csv /nh`
@@ -919,7 +924,7 @@ export function sandboxedFirefoxOnly({ home = os.homedir(), env = process.env, e
       return false;
     }
   };
-  const others = [...['firefox', 'firefox-esr', 'librewolf', 'floorp', 'waterfox'].flatMap(n => findAllOnPath(n, env)),
+  const others = [...['firefox', 'firefox-esr', 'librewolf', 'floorp', 'waterfox', 'zen'].flatMap(n => findAllOnPath(n, env)),
     '/opt/firefox/firefox', '/usr/lib/firefox/firefox', '/usr/lib64/firefox/firefox', '/usr/lib/firefox-esr/firefox-esr'].filter(f => exists(f) && real(f));
   return others.length ? null : snap ? 'snap' : 'flatpak';
 }
@@ -949,11 +954,11 @@ function profileRoots() {
   const home = os.homedir();
   if (process.platform === 'darwin') {
     const as = path.join(home, 'Library', 'Application Support');
-    return [['Firefox', path.join(as, 'Firefox')], ['LibreWolf', path.join(as, 'LibreWolf')], ['Waterfox', path.join(as, 'Waterfox')], ['Floorp', path.join(as, 'Floorp')]];
+    return [['Firefox', path.join(as, 'Firefox')], ['LibreWolf', path.join(as, 'LibreWolf')], ['Waterfox', path.join(as, 'Waterfox')], ['Floorp', path.join(as, 'Floorp')], ['Zen', path.join(as, 'zen')]];
   }
   if (isWin) {
     const ad = process.env.APPDATA || path.join(home, 'AppData', 'Roaming');
-    return [['Firefox', path.join(ad, 'Mozilla', 'Firefox')], ['LibreWolf', path.join(ad, 'librewolf')], ['Waterfox', path.join(ad, 'Waterfox')], ['Floorp', path.join(ad, 'Floorp')]];
+    return [['Firefox', path.join(ad, 'Mozilla', 'Firefox')], ['LibreWolf', path.join(ad, 'librewolf')], ['Waterfox', path.join(ad, 'Waterfox')], ['Floorp', path.join(ad, 'Floorp')], ['Zen', path.join(ad, 'zen')]];
   }
   return [
     ['Firefox', path.join(home, '.mozilla', 'firefox')],
@@ -966,6 +971,7 @@ function profileRoots() {
     ['Waterfox', path.join(home, '.waterfox')],
     ['Floorp', path.join(home, '.floorp')],
     ['Floorp', path.join(home, '.config', 'floorp')],
+    ['Zen', path.join(home, '.zen')],
   ];
 }
 

@@ -166,7 +166,7 @@ async function openProblemReport() {
   ]);
   const extension = `Foxwright ${VERSION}${FULL ? ' (Full build)' : ''}`;
   const inputMode = state.bidi ? 'Trusted (WebDriver BiDi)' : 'Synthetic events';
-  const firefox = `Firefox ${info.version}`;
+  const firefox = `${info.name || 'Firefox'} ${info.version}`;
   const fallback = state.connected
     ? 'The connected helper could not provide a shareable doctor report.'
     : 'The Foxwright helper was not connected when this report was opened.';
@@ -253,7 +253,7 @@ browser.runtime.onMessage.addListener(async (msg, sender) => {
         await openOwnPage(msg.page);
       return true;
     case 'setName':
-      state.browserName = cleanName(msg.name) || 'Firefox';
+      state.browserName = cleanName(msg.name) || state.productName;
       send({ type: 'name', name: state.browserName });
       break;
     default:

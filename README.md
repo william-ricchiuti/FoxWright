@@ -21,7 +21,7 @@ On Ubuntu, the built-in Firefox is a Snap, which usually can't start the helper:
 
 *Foxwright was called Zenko in versions 0.6.0 and 0.6.1, and Kitsune before that. It's unrelated to [junyeong-nero/kitsune](https://github.com/junyeong-nero/kitsune), a different project that happens to share the old name.*
 
-![A Claude Code agent buying a backpack on saucedemo.com through Foxwright: log in, add to cart, fill checkout details, finish](docs/demo.gif)
+![Foxwright asks before the agent may use a site; the agent then fills in a three-step signup form while its tab glows orange and a pill shows each action with a Stop button](docs/demo.gif)
 
 *A real Claude Code session, recorded before the rename (so the pill says Kitsune), sped up 1.5×. The orange glow and the in-page pill show which tab the agent is using. The striped address bar is from the test profile's remote-debugging mode.*
 
