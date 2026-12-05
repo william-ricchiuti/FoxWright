@@ -37,6 +37,9 @@ export const state = {
   // which Firefox this is, when several are connected to Foxwright (stored per profile)
   browserId: '',
   browserName: 'Firefox',
+  // the browser's own product name (runtime.getBrowserInfo): "Firefox", or "Zen", "LibreWolf"…
+  // for Firefox-based browsers. The default for browserName, and what the setup page calls it.
+  productName: 'Firefox',
   // what the agent did lately (shown in the popup and the in-page pill); memory only
   recentActions: [], // [{ at, tabId, text, own }] newest first, at most 12
   labels: new Map(), // tabId -> { text, at }: the latest action summary, for the in-page pill
@@ -73,7 +76,12 @@ const loaded = new Promise(r => { markLoaded = r; });
 export async function loadSettings() {
   const local = await browser.storage.local.get({ mode: 'ask', allowed: [], allowedRead: [], browserId: '', browserName: '', paused: false, readOnly: [], timed: {}, confirmActions: false });
   state.browserId = /^[a-f0-9]{12}$/.test(local.browserId) ? local.browserId : [...crypto.getRandomValues(new Uint8Array(6))].map(b => b.toString(16).padStart(2, '0')).join('');
-  state.browserName = cleanName(local.browserName) || 'Firefox';
+  // Never let the product name hold up loading the settings: fall back to "Firefox".
+  state.productName = cleanName(await Promise.resolve().then(() => browser.runtime?.getBrowserInfo?.()).then(i => i?.name, () => '')) || 'Firefox';
+  // Before 0.8.3 every browser stored the default name "Firefox", so a Zen or LibreWolf profile
+  // showed up as "Firefox" to the agent. Treat that stored default as unset.
+  const stored = cleanName(local.browserName);
+  state.browserName = stored && stored !== 'Firefox' ? stored : state.productName;
   if (state.browserId !== local.browserId)
     await browser.storage.local.set({ browserId: state.browserId });
   state.mode = local.mode === 'all' ? 'all' : 'ask';

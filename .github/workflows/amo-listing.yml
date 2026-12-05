@@ -1,0 +1,37 @@
+# Updates the addons.mozilla.org listing (icon, summary, screenshots and captions) from docs/amo.
+# AMO keeps these apart from the extension file, so a release does not change them. Run it by hand
+# (Actions → AMO listing → Run workflow) after changing docs/amo; it starts as a dry run.
+name: AMO listing
+
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Only show what would change
+        type: boolean
+        default: true
+
+permissions: {}
+
+jobs:
+  listing:
+    if: github.repository == 'william-ricchiuti/FoxWright'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: amo
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+      # Node built-ins only: nothing to install.
+      - name: Update the listing
+        env:
+          AMO_JWT_ISSUER: ${{ secrets.AMO_JWT_ISSUER }}
+          AMO_JWT_SECRET: ${{ secrets.AMO_JWT_SECRET }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: node scripts/amo-listing.mjs $([ "$DRY_RUN" = true ] && echo --dry-run)

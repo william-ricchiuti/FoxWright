@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+**Look**
+- New logo everywhere: the orange pointer with a white tip from the addons.mozilla.org listing replaces the red fox-face tile in the toolbar, the Add-ons Manager, the popup, the permission window, the setup and Activity pages and the pill on the page.
+- Foxwright's own pages show the logo as their tab icon instead of the browser's blank page icon.
+- New demo GIF in the README, recorded from the current UI by `scripts/demo-gif.mjs` (the old one still showed the "Kitsune" tab group).
+- New store screenshots with the new logo. The addons.mozilla.org icon, summary and screenshots can now be updated from `docs/amo` with `scripts/amo-listing.mjs` or the manual "AMO listing" workflow; AMO keeps them apart from the extension, so the store still showed screenshots from before the 0.8 UI changes.
+
+**Firefox-based browsers**
+- Zen and other Firefox-based browsers that report their own product name now tell the agent that name ("Zen") instead of "Firefox", so two connected browsers no longer both appear as "Firefox". A name you set in the popup is kept. Problem reports name the browser too.
+- `setup` and `doctor` recognise Zen: a running Zen counts as Firefox running, Foxwright installed in a Zen profile is found, and setup says Zen uses the Firefox registration.
+
 ## 0.8.2 (2026-12-02)
 
 **Look**

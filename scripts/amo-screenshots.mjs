@@ -21,6 +21,8 @@ fs.mkdirSync(out, { recursive: true });
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const W = 1280, H = 800;
 
+// Light mode whatever the computer uses, so the screenshots look the same wherever they are made.
+process.env.FOXWRIGHT_E2E_PREFS = JSON.stringify({ ...JSON.parse(process.env.FOXWRIGHT_E2E_PREFS || '{}'), 'layout.css.prefers-color-scheme.content-override': 1, 'ui.systemUsesDarkTheme': 0 });
 const h = await start({ build: 'store', testDriver: true, policy: { mode: 'ask', promptTimeoutSec: 120 } });
 const d = await connectDriver(h.bidiUrl);
 const shot = async (context, file) => {
