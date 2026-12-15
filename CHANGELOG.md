@@ -7,6 +7,10 @@
 - Fields that hold a secret without being `type=password` are hidden from the agent like passwords: card numbers and security codes, one-time codes, PINs, fields named like `confirmPassword`, and fields a page masks with CSS.
 - Screenshots, zoom, GIF frames and `upload_image` showed a password in plain text after the page's "Show password" button (or the person) revealed it. Secret fields are now greyed out in images, in the page, in shadow roots and in embedded frames the agent may see. If Foxwright can't check an embedded frame it greys out the whole frame; if it can't check the page, or the fields keep moving, it returns an error instead of an image.
 
+**Setup and helper**
+- `setup` stopped an older helper by the process id that helper reported over its socket. A helper from before 0.8 answers without proving who it is, so a program listening on that socket could get any of your processes stopped. Setup now never signals process 0, 1, a negative id or itself, stops a pre-0.8 helper only when that process really runs the old helper script (otherwise it leaves it and tells you to restart Firefox), and asks each helper again right before stopping it.
+- The list of connected browsers (`~/.foxwright/browsers`) is only trusted when an entry's file name, process id, browser id and socket all match what a helper of that process writes, and a browser counts as connected only if the helper that answers reports the same process and browser id. Cleaning up after a helper that has exited removes only that entry and its own socket, never a path written in the file.
+
 **Tests and CI**
 - CI now runs the browser-free suites (MCP server, helper socket auth and hostile clients, version compatibility, setup/doctor, activity-log privacy, PDF text) as a blocking step on Firefox latest, 152.0 and Node 20/24. `npm run test:offline` runs the same set; `npm run test:all` now really runs every suite that needs no internet.
 - A suite that can't run (no display, `.test` host names that don't resolve to this computer) is reported NOT RUN and fails `run-suites.mjs` with exit code 2, instead of counting as passed.
