@@ -114,14 +114,15 @@ const file = path.join(home, 'report.txt');
 fs.writeFileSync(file, 'UPLOAD-CONTENT-1234');
 const b64 = Buffer.from('UPLOAD-CONTENT-1234').toString('base64');
 
-await test('file_upload: the user sees the paths before any content is read or sent; contents follow the approval', async () => {
-  let askedWith = null, contentBeforeAnswer = null, sent = null;
+await test('file_upload: the user sees the paths before any content is sent (it is only fingerprinted locally); contents follow the approval and match the approved manifest', async () => {
+  let askedWith = null, contentBeforeAnswer = null, sent = null, manifest = null;
   answer = async (tool, args, frames) => {
     if (tool === '_upload_ask') {
       askedWith = args.paths;
+      manifest = args.manifest;
       contentBeforeAnswer = frames.some(f => f.includes(b64));
       await sleep(300); // the user reads the window
-      return { data: { token: 't1' } };
+      return { data: { token: 't1', bound: true } };
     }
     if (tool === '_upload_send') {
       sent = args;
@@ -134,6 +135,11 @@ await test('file_upload: the user sees the paths before any content is read or s
   expect(askedWith?.length === 1 && askedWith[0].includes('report.txt') && /19 bytes/.test(askedWith[0]), 'asked with ' + JSON.stringify(askedWith));
   expect(contentBeforeAnswer === false, 'the file contents reached Firefox before the user answered');
   expect(sent?.token === 't1' && sent.files?.[0]?.base64 === b64, 'sent ' + JSON.stringify(sent)?.slice(0, 200));
+  // The extension checks the files it gets against this digest of [name, size, sha256].
+  const crypto = await import('node:crypto');
+  const h = (b) => crypto.createHash('sha256').update(b).digest('hex');
+  const want = h(Buffer.from(JSON.stringify([['report.txt', 19, h(Buffer.from(b64, 'base64'))]])));
+  expect(manifest === want, `manifest ${manifest}, expected ${want}`);
 });
 
 await test('file_upload denied: the contents never leave the MCP server', async () => {
@@ -153,7 +159,7 @@ await test('file_upload: a file changed after approval is refused', async () => 
   answer = async (tool) => {
     if (tool === '_upload_ask') {
       fs.writeFileSync(file, 'SOMETHING ELSE, LONGER THAN BEFORE');
-      return { data: { token: 't2' } };
+      return { data: { token: 't2', bound: true } };
     }
     if (tool === '_upload_send')
       throw new Error('should not be reached');
@@ -164,20 +170,48 @@ await test('file_upload: a file changed after approval is refused', async () => 
   expect(r.isError && /changed after the user approved/.test(r.text), r.text);
 });
 
-await test('file_upload with an extension from before 0.8 (no _upload_ask) still works, the old way', async () => {
-  let legacy = null;
-  answer = async (tool, args) => {
-    if (tool === '_upload_ask')
-      throw new Error('Unknown tool _upload_ask');
-    if (tool === 'file_upload') {
-      legacy = args;
-      return text('Attached report.txt to <input#f>.');
+await test('file_upload: the same file rewritten in place (same size, other contents) after approval is refused', async () => {
+  answer = async (tool) => {
+    if (tool === '_upload_ask') {
+      fs.writeFileSync(file, 'UPLOAD-CONTENT-9999'); // same length, same inode
+      return { data: { token: 't3', bound: true } };
     }
+    if (tool === '_upload_send')
+      throw new Error('should not be reached');
     return tool === '_status' ? STATUS : text(`ok ${tool}`);
   };
   const r = await call('file_upload', { paths: [file], ref: 'e1', tabId: 1 });
-  expect(!r.isError && /Attached/.test(r.text), r.text);
-  expect(legacy?.files?.[0]?.base64 === b64 && /report\.txt/.test(legacy.paths?.[0]), JSON.stringify(legacy)?.slice(0, 200));
+  fs.writeFileSync(file, 'UPLOAD-CONTENT-1234');
+  expect(r.isError && /changed after the user approved/.test(r.text), r.text);
+});
+
+await test('file_upload: more than 20 files are refused before anything is read or asked', async () => {
+  const before = helper.frames.length;
+  const many = Array.from({ length: 21 }, (_, i) => path.join(home, `many-${i}.txt`));
+  for (const f of many)
+    fs.writeFileSync(f, 'x');
+  const r = await call('file_upload', { paths: many, ref: 'e1', tabId: 1 });
+  expect(r.isError && /at most 20 files/.test(r.text), r.text);
+  expect(!helper.frames.slice(before).some(f => f.includes('_upload_ask')), 'the user was asked anyway');
+});
+
+await test('file_upload with an extension that can\'t check the files (before 0.9, or before 0.8) is refused: nothing is sent', async () => {
+  for (const old of ['no bound flag', 'no _upload_ask']) {
+    const before = helper.frames.length;
+    answer = async (tool) => {
+      if (tool === '_upload_ask') {
+        if (old === 'no _upload_ask')
+          throw new Error('Unknown tool _upload_ask');
+        return { data: { token: 't4' } };
+      }
+      if (tool === '_upload_send' || tool === 'file_upload')
+        throw new Error('should not be reached');
+      return tool === '_status' ? STATUS : text(`ok ${tool}`);
+    };
+    const r = await call('file_upload', { paths: [file], ref: 'e1', tabId: 1 });
+    expect(r.isError && /extension 0\.9 or newer/.test(r.text), `${old}: ${r.text}`);
+    expect(!helper.frames.slice(before).some(f => f.includes(b64)), `${old}: the file contents were sent`);
+  }
 });
 
 await test('tabs_close_mcp without tabId is refused before anything reaches Firefox (it would close a tab the agent may not own)', async () => {

@@ -304,7 +304,12 @@ await test('Stop then Resume after the user approved an upload: the approval is 
   });
   try {
     const f = upFile('a');
-    raw.send({ type: 'request', id: 1, tool: '_upload_ask', args: { tabId, ref, paths: [f] } });
+    // The digest of exactly the file sent below (0.9+: the extension checks the files against it).
+    const { createHash } = await import('node:crypto');
+    const hash = (b) => createHash('sha256').update(b).digest('hex');
+    const bytes = Buffer.from('contents a\n');
+    const manifest = hash(Buffer.from(JSON.stringify([['a.txt', bytes.length, hash(bytes)]])));
+    raw.send({ type: 'request', id: 1, tool: '_upload_ask', args: { tabId, ref, paths: [f], manifest } });
     const w = await d.promptWindow(10000);
     await d.answer('once', w);
     const asked = await reply(1);

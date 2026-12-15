@@ -4,6 +4,7 @@
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import crypto from 'node:crypto';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
@@ -956,6 +957,9 @@ Actions:
       const list = typeof a.paths === 'string' ? [a.paths] : a.paths;
       if (!Array.isArray(list) || !list.length)
         return errorResult('file_upload needs paths: ["/absolute/path/to/file"].');
+      // Every file is listed in the window the user answers: keep the list short enough to read.
+      if (list.length > MAX_UPLOAD_FILES)
+        return errorResult(`file_upload takes at most ${MAX_UPLOAD_FILES} files at a time (got ${list.length}). Upload them in smaller groups.`);
       if (typeof a.tabId !== 'number')
         a.tabId = await defaultTab();
       for (const p of list) {
@@ -974,36 +978,47 @@ Actions:
         checked.push({ p, abs, st, shown: `${abs} (${st.size < 1024 ? `${st.size} bytes` : `${Math.round(st.size / 1024)} KB`})` });
       }
       const shown = checked.map(c => c.shown);
-      /** Read the files the user approved: the same files (path, inode, size) as shown to them. */
+      // Fingerprint the files on this computer before asking, so the approval covers exactly these
+      // bytes. Nothing is sent to Firefox until the user approves.
+      for (const c of checked)
+        c.sha256 = sha256((await readSame(c)));
+      const manifest = manifestDigest(checked.map(c => ({ name: path.basename(c.abs), size: c.st.size, sha256: c.sha256 })));
+      /** Read the files the user approved: the same files (path, inode, size, contents) as fingerprinted. */
       const readApproved = async () => {
         const files = [];
         for (const c of checked) {
-          const abs = await fs.realpath(path.resolve(c.p));
-          const st = await fs.stat(abs);
-          if (abs !== c.abs || st.ino !== c.st.ino || st.dev !== c.st.dev || st.size !== c.st.size || !st.isFile())
-            throw new Error(`${c.abs} changed after the user approved the upload (or now points elsewhere). Nothing was uploaded; call file_upload again.`);
-          const buf = await fs.readFile(abs);
-          if (buf.length !== c.st.size)
-            throw new Error(`${c.abs} changed while it was being read. Nothing was uploaded; call file_upload again.`);
-          files.push({ name: path.basename(abs), type: mimeFor(abs), base64: buf.toString('base64') });
+          const buf = await readSame(c, true);
+          if (sha256(buf) !== c.sha256)
+            throw new Error(`${c.abs} changed after the user approved the upload. Nothing was uploaded; call file_upload again.`);
+          files.push({ name: path.basename(c.abs), type: mimeFor(c.abs), base64: buf.toString('base64') });
         }
         return files;
       };
-      // The user sees the paths first, and only then are the files read and sent to Firefox.
-      let token;
-      try {
-        token = (await helper.call('_upload_ask', { tabId: a.tabId, ref: a.ref, coordinate: a.coordinate, paths: shown }, 180000))?.data?.token;
-      } catch (e) {
-        // An extension from before 0.8 asks the user inside file_upload, which carries the contents.
-        if (/Unknown tool/.test(String(e?.message)))
-          return call('file_upload', { tabId: a.tabId, ref: a.ref, coordinate: a.coordinate, files: await readApproved(), paths: shown }, 180000);
-        throw e;
-      }
-      return call('_upload_send', { tabId: a.tabId, token, files: await readApproved() }, 60000);
+      return await askThenSend(a, shown, manifest, readApproved);
     } catch (e) {
       return errorResult(e);
     }
   });
+
+  /**
+   * The two-step upload: the user approves `shown` in a Foxwright window (the extension keeps the
+   * manifest digest with the approval), then the files go to Firefox, which checks them against it.
+   * An extension that can't check (older than 0.9) gets no files: an unchecked approval could
+   * attach other files than the ones the user saw.
+   */
+  async function askThenSend(a, shown, manifest, readApproved) {
+    let ask;
+    try {
+      ask = (await helper.call('_upload_ask', { tabId: a.tabId, ref: a.ref, coordinate: a.coordinate, paths: shown, manifest }, 180000))?.data;
+    } catch (e) {
+      if (/Unknown tool/.test(String(e?.message)))
+        throw new Error(UPLOAD_NEEDS_NEW_EXTENSION);
+      throw e;
+    }
+    if (!ask?.bound)
+      throw new Error(UPLOAD_NEEDS_NEW_EXTENSION);
+    return call('_upload_send', { tabId: a.tabId, token: ask.token, files: await readApproved() }, 60000);
+  }
 
   server.registerTool('upload_image', {
     description: 'Attach a screenshot you took (computer screenshot or zoom; its result gives a Screenshot ID) to a file input by ref, or drop it on a drop zone at coordinate, e.g. to add a screenshot to a bug report. The user confirms the upload in a Foxwright window. Screenshot IDs are kept for 10 minutes; take a new screenshot right before uploading.',
@@ -1028,7 +1043,14 @@ Actions:
     if (renamed)
       name = name.replace(/\.[^.]*$/, '') + '.jpg';
     const kb = Math.round(shot.data.length * 3 / 4 / 1024);
-    const r = await call('file_upload', { tabId: a.tabId, ref: a.ref, coordinate: a.coordinate, files: [{ name, type: 'image/jpeg', base64: shot.data }], paths: [`${name} (screenshot ${a.imageId}${shot.site ? ` of ${shot.site}` : ''}, ${kb} KB)`] }, 180000);
+    const bytes = Buffer.from(shot.data, 'base64');
+    const label = `${name} (screenshot ${a.imageId}${shot.site ? ` of ${shot.site}` : ''}, ${kb} KB)`;
+    let r;
+    try {
+      r = await askThenSend(a, [label], manifestDigest([{ name, size: bytes.length, sha256: sha256(bytes) }]), async () => [{ name, type: 'image/jpeg', base64: shot.data }]);
+    } catch (e) {
+      return errorResult(e);
+    }
     if (renamed && !r.isError)
       r.content.push({ type: 'text', text: `Uploaded as ${name}: screenshots are JPEG images.` });
     return r;
@@ -1188,6 +1210,26 @@ Actions:
 }
 
 // Never upload obvious secrets, even if asked (a prompt-injected agent might try).
+// ---------- uploads: what the user approves is exactly what is attached ----------
+const MAX_UPLOAD_FILES = 20;
+const UPLOAD_NEEDS_NEW_EXTENSION = 'Uploads need the Foxwright extension 0.9 or newer, which checks that the files attached are exactly the ones the user approved. Firefox installs extension updates from addons.mozilla.org by itself; ask the user to check for add-on updates in about:addons. Nothing was uploaded.';
+const sha256 = (buf) => crypto.createHash('sha256').update(buf).digest('hex');
+/** The digest the extension checks: over the ordered [name, size, sha256] of every file. */
+function manifestDigest(entries) {
+  return sha256(Buffer.from(JSON.stringify(entries.map(e => [e.name, e.size, e.sha256]))));
+}
+/** Read a checked file again, refusing if it is no longer the same file (path, inode, size). */
+async function readSame(c, approved = false) {
+  const abs = await fs.realpath(path.resolve(c.p));
+  const st = await fs.stat(abs);
+  if (abs !== c.abs || st.ino !== c.st.ino || st.dev !== c.st.dev || st.size !== c.st.size || !st.isFile())
+    throw new Error(`${c.abs} changed ${approved ? 'after the user approved the upload' : 'while Foxwright was checking it'} (or now points elsewhere). Nothing was uploaded; call file_upload again.`);
+  const buf = await fs.readFile(abs);
+  if (buf.length !== c.st.size)
+    throw new Error(`${c.abs} changed while it was being read. Nothing was uploaded; call file_upload again.`);
+  return buf;
+}
+
 const SECRET_DIRS = [
   '.ssh', '.gnupg', '.aws', '.azure', '.kube', '.docker', '.foxwright', '.password-store', '1password', 'keychains',
   '.config/gcloud', '.config/gh', '.config/op', '.config/rclone', '.local/share/keyrings', '.terraform.d', '.ssh2',
@@ -1196,7 +1238,12 @@ const SECRET_DIRS = [
   '.claude', '.config/claude', 'application support/claude', 'appdata/roaming/claude',
   // browser profiles: saved logins, cookies, session tokens
   '.mozilla/firefox', 'application support/firefox', 'appdata/roaming/mozilla', 'snap/firefox', '.var/app/org.mozilla.firefox',
-  '.librewolf', 'application support/librewolf', '.waterfox',
+  '.librewolf', 'application support/librewolf', '.waterfox', '.config/librewolf', '.floorp', '.config/floorp', 'application support/floorp',
+  '.zen', '.config/zen', 'application support/zen', 'appdata/roaming/zen', 'appdata/roaming/floorp', 'appdata/roaming/librewolf',
+  // other AI tools' sign-ins and tokens
+  '.codex', '.gemini', '.config/opencode', '.local/share/opencode', 'application support/opencode',
+  // cryptocurrency wallets
+  '.bitcoin', '.electrum', '.ethereum', 'application support/bitcoin', 'appdata/roaming/bitcoin',
   'google/chrome', '.config/google-chrome', '.config/chromium', 'bravesoftware', 'microsoft/edge', '.config/microsoft-edge',
   'system32/config', // Windows password hives
 ];
@@ -1207,6 +1254,7 @@ const SECRET_FILES = new RegExp('(^|[\\\\/])(' + [
   'logins\\.json', 'key[34]\\.db', 'cookies\\.sqlite', 'login data', // browser secret stores, wherever they are
   '\\.(bash|zsh|sh|python|node_repl|psql|mysql)_history', '\\.histfile', 'fish_history',
   'shadow', 'gshadow', 'master\\.passwd', // Unix password databases
+  '.*\\.tfstate(\\.backup)?', 'wallet\\.dat', 'auth-token', 'auth\\.json', 'oauth_creds\\.json', // Terraform state, wallets, Foxwright's own key and other tools' tokens wherever they are
 ].join('|') + ')$', 'i');
 
 // Case-insensitive filesystems (macOS, Windows) make ".SSH" the same folder as ".ssh".
