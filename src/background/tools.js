@@ -564,10 +564,10 @@ async function captureOnce(tab, opts) {
  */
 async function unapprovedFrameRects(tab) {
   if (state.mode === 'all' || checkAccessible(tab) !== 'ok')
-    return { rects: [], origins: [] };
+    return { rects: [], origins: [], hiddenIds: new Set() };
   const frames = ((await browser.webNavigation.getAllFrames({ tabId: tab.id })) || []).filter(f => f.frameId !== 0);
   if (!frames.length)
-    return { rects: [], origins: [] };
+    return { rects: [], origins: [], hiddenIds: new Set() };
   const hidden = new Map(); // frameId -> origin (null: couldn't tell which site, so hidden too)
   for (const f of frames) {
     const o = await frameOriginOf(tab.id, f.frameId).catch(() => null);
@@ -575,7 +575,7 @@ async function unapprovedFrameRects(tab) {
       hidden.set(f.frameId, o);
   }
   if (!hidden.size)
-    return { rects: [], origins: [] };
+    return { rects: [], origins: [], hiddenIds: new Set() };
   const parentOf = new Map(frames.map(f => [f.frameId, f.parentFrameId]));
   const underHidden = (id) => {
     for (let cur = parentOf.get(id), i = 0; cur && i < 10; cur = parentOf.get(cur), i++) {
@@ -606,7 +606,73 @@ async function unapprovedFrameRects(tab) {
         rects.push({ x: base.x + r.x, y: base.y + r.y, w: r.w, h: r.h });
     }
   }
-  return { rects, origins: [...new Set([...hidden.values()].map(o => o || 'unknown sites'))] };
+  return { rects, origins: [...new Set([...hidden.values()].map(o => o || 'unknown sites'))], hiddenIds: new Set(hidden.keys()) };
+}
+
+/**
+ * Password and other secret fields holding a value, in the top page and every frame the agent may
+ * see (frames inside a hidden one are greyed out with it), as rectangles in the top-level viewport
+ * (CSS px). A frame that can't be checked is greyed out whole; if the page itself can't be checked,
+ * there is no screenshot.
+ */
+async function secretFieldRects(tab, hiddenIds) {
+  if (checkAccessible(tab) !== 'ok')
+    return [];
+  const frames = (await browser.webNavigation.getAllFrames({ tabId: tab.id })) || [{ frameId: 0, parentFrameId: -1 }];
+  const parentOf = new Map(frames.map(f => [f.frameId, f.parentFrameId]));
+  const covered = (id) => {
+    for (let cur = id, i = 0; cur > 0 && i < 10; cur = parentOf.get(cur), i++) {
+      if (hiddenIds.has(cur))
+        return true;
+    }
+    return false;
+  };
+  const one = async (f) => {
+    try {
+      await ensureContent(tab.id, f.frameId);
+      const found = await sendContent(tab.id, f.frameId, 'secretRects', {}, 5000);
+      const base = f.frameId === 0 ? { x: 0, y: 0 } : await frameOrigin(tab.id, f.frameId);
+      if (!Array.isArray(found) || !base)
+        throw new Error('no answer');
+      return found.map(r => ({ x: base.x + r.x, y: base.y + r.y, w: r.w, h: r.h }));
+    } catch (e) {
+      // The page itself: say why (a PDF, a JSON or error page...), or that it couldn't be checked.
+      if (f.frameId === 0)
+        throw e?.message && e.message !== 'no answer' ? e : new Error(`Can't take a screenshot of tab ${tab.id} right now: Foxwright couldn't check the page for password fields to hide. Use read_page instead, or try again in a moment.`);
+      // An embedded frame: grey it out whole instead, measured from its parent.
+      if (!(await browser.webNavigation.getFrame({ tabId: tab.id, frameId: f.frameId }).catch(() => null)))
+        return []; // gone: not on screen any more
+      const parent = f.parentFrameId;
+      const rect = await sendContent(tab.id, parent, 'frameRects', { frameIds: [f.frameId] }, 5000).then(x => x?.[f.frameId]).catch(() => null);
+      const base = parent === 0 ? { x: 0, y: 0 } : await frameOrigin(tab.id, parent).catch(() => null);
+      if (!rect || !base)
+        throw new Error(`Can't take a screenshot of tab ${tab.id} right now: Foxwright couldn't check an embedded frame for password fields to hide, or find where it is. Use read_page instead, or try again in a moment.`);
+      return rect.w > 0 && rect.h > 0 ? [{ x: base.x + rect.x, y: base.y + rect.y, w: rect.w, h: rect.h }] : [];
+    }
+  };
+  const visible = frames.filter(f => f.frameId === 0 || !covered(f.frameId)).sort((a, b) => a.frameId - b.frameId);
+  return (await Promise.all(visible.map(one))).flat();
+}
+
+const sameRects = (a, b) => a.length === b.length && a.every((r, i) => ['x', 'y', 'w', 'h'].every(k => Math.abs(r[k] - b[i][k]) <= 2));
+
+/**
+ * Capture the tab with unapproved frames and secret fields greyed out. Secret fields are measured
+ * before and after the capture and both places are greyed; if they moved, the capture is taken once
+ * more, and if they moved again there is no image.
+ */
+async function maskedCapture(tab, opts, toImage, mime, quality) {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const hide = await unapprovedFrameRects(tab);
+    const before = await secretFieldRects(tab, hide.hiddenIds);
+    const raw = await capture(tab, opts);
+    const after = await secretFieldRects(tab, hide.hiddenIds);
+    if (sameRects(before, after)) {
+      const dataUrl = await maskImage(raw, [...hide.rects, ...before, ...after].map(toImage), mime, quality);
+      return { dataUrl, hide, secrets: before.length };
+    }
+  }
+  throw new Error(`Can't take a screenshot of tab ${tab.id} right now: password fields on the page kept moving, so Foxwright couldn't be sure to hide them. Use read_page instead, or try again in a moment.`);
 }
 
 /** Grey out rectangles (image pixels) in a captured image. */
@@ -647,6 +713,10 @@ async function maskImage(dataUrl, rects, mime, quality) {
   return `data:${mime};base64,${btoa(bin)}`;
 }
 
+function secretNote(n) {
+  return n ? ' Password and other secret fields are greyed out.' : '';
+}
+
 function hiddenNote(origins) {
   return origins.length ? ` Greyed-out areas are embedded frames from sites the user hasn't approved (${origins.join(', ')}); acting on one asks the user.` : '';
 }
@@ -654,12 +724,11 @@ function hiddenNote(origins) {
 async function screenshot(tab) {
   const vp = await viewportOf(tab);
   const s = scaleFor(vp.width, vp.height);
-  const hide = await unapprovedFrameRects(tab);
-  const dataUrl = await maskImage(await capture(tab, { format: 'jpeg', quality: 80, scale: s }), hide.rects.map(r => ({ x: r.x * s, y: r.y * s, w: r.w * s, h: r.h * s })), 'image/jpeg', 0.8);
+  const { dataUrl, hide, secrets } = await maskedCapture(tab, { format: 'jpeg', quality: 80, scale: s }, r => ({ x: r.x * s, y: r.y * s, w: r.w * s, h: r.h * s }), 'image/jpeg', 0.8);
   const w = Math.round(vp.width * s), h = Math.round(vp.height * s);
   return {
     content: [
-      { type: 'text', text: `Screenshot of tab ${tab.id} (${w}x${h}). Use coordinates in this image's pixel grid for clicks.${hiddenNote(hide.origins)}` },
+      { type: 'text', text: `Screenshot of tab ${tab.id} (${w}x${h}). Use coordinates in this image's pixel grid for clicks.${hiddenNote(hide.origins)}${secretNote(secrets)}` },
       { type: 'image', data: dataUrl.split(',')[1], mimeType: 'image/jpeg' },
     ],
     site: originOf(tab.url) || '',
@@ -678,12 +747,11 @@ async function zoom(tab, region, scaleArg) {
     throw new Error('zoom region is empty.');
   const target = 1024 * (typeof scaleArg === 'number' ? Math.max(0.1, Math.min(1, scaleArg)) : 1);
   const z = Math.min((vp.dpr || 1) * 2, target / Math.max(rect.width, rect.height));
-  const hide = await unapprovedFrameRects(tab);
-  // Frame rectangles are in viewport pixels; the captured region starts at rect.x/y in the document.
-  const dataUrl = await maskImage(await capture(tab, { format: 'png', rect, scale: z }), hide.rects.map(r => ({ x: (r.x + (vp.scrollX || 0) - rect.x) * z, y: (r.y + (vp.scrollY || 0) - rect.y) * z, w: r.w * z, h: r.h * z })), 'image/png');
+  // Mask rectangles are in viewport pixels; the captured region starts at rect.x/y in the document.
+  const { dataUrl, hide, secrets } = await maskedCapture(tab, { format: 'png', rect, scale: z }, r => ({ x: (r.x + (vp.scrollX || 0) - rect.x) * z, y: (r.y + (vp.scrollY || 0) - rect.y) * z, w: r.w * z, h: r.h * z }), 'image/png');
   return {
     content: [
-      { type: 'text', text: `Zoomed view of region (${region.join(', ')}). Keep using full-screenshot coordinates for clicks.${hiddenNote(hide.origins)}` },
+      { type: 'text', text: `Zoomed view of region (${region.join(', ')}). Keep using full-screenshot coordinates for clicks.${hiddenNote(hide.origins)}${secretNote(secrets)}` },
       { type: 'image', data: dataUrl.split(',')[1], mimeType: 'image/png' },
     ],
     site: originOf(tab.url) || '',
