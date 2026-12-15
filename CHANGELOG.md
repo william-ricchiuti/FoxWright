@@ -5,6 +5,7 @@
 **Tests and CI**
 - CI now runs the browser-free suites (MCP server, helper socket auth and hostile clients, version compatibility, setup/doctor, activity-log privacy, PDF text) as a blocking step on Firefox latest, 152.0 and Node 20/24. `npm run test:offline` runs the same set; `npm run test:all` now really runs every suite that needs no internet.
 - A suite that can't run (no display, `.test` host names that don't resolve to this computer) is reported NOT RUN and fails `run-suites.mjs` with exit code 2, instead of counting as passed.
+- CI also runs the onboarding suite (setup page, popup diagnosis, activity log) and the permission-modes suite (read only, 1-hour approvals, upgrades, confirmations, private windows, containers) on every change.
 - `setup-doctor` no longer fails on systems where `/bin` is a link to `/usr/bin` and Node is at `/usr/bin/node`.
 
 ## 0.8.3 (2026-12-05)
