@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.9.0 (2026-12-15)
+
+A safety release from an outside security review of 0.8.3: secrets in screenshots and tool output, what Stop and the permission windows really stop, sites and Firefox containers, read-only sites and uploads. No new permissions and no new data collection. Update both parts: Firefox updates the extension from addons.mozilla.org, and `npx foxwright-firefox@latest setup` updates the helper (then restart your AI app). File uploads need both from 0.9 on.
 
 **Safety**
 - `find` could show the contents of a password field or a text area inside a collapsed section (a closed `<details>`, an accordion) as that field's name. A field is now named by its label, or "(password field)", "(text area)" and the like, never by what it holds.
