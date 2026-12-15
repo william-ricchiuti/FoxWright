@@ -34,7 +34,7 @@ const PATCHES = [
   {
     file: 'vendor/playwright/injected/ariaSnapshot.ts',
     find: "if (element.type !== 'checkbox' && element.type !== 'radio' && element.type !== 'file')\n      result.children = [element.value];",
-    replace: "if (element.type !== 'checkbox' && element.type !== 'radio' && element.type !== 'file')\n      // [foxwright patch] never show password values to the agent (Firefox autofills saved logins into the DOM).\n      result.children = [(element.type === 'password' || (globalThis as any).__foxwrightSecret?.(element)) ? (element.value ? `(password, ${element.value.length} characters)` : '') : element.value];",
+    replace: "if (element.type !== 'checkbox' && element.type !== 'radio' && element.type !== 'file')\n      // [foxwright patch] never show password or other secret values to the agent (Firefox autofills saved logins into the DOM).\n      result.children = [(element.type === 'password' || (globalThis as any).__foxwrightSecret?.(element)) ? ((globalThis as any).__foxwrightSecretText?.(element) ?? (element.value ? `(password, ${element.value.length} characters)` : '')) : element.value];",
   },
   // [foxwright patch] see closed shadow roots too. Firefox gives content scripts `openOrClosedShadowRoot`.
   ...['ariaSnapshot.ts', 'roleUtils.ts'].map(f => ({

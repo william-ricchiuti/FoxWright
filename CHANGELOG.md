@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+**Safety**
+- `find` could show the contents of a password field or a text area inside a collapsed section (a closed `<details>`, an accordion) as that field's name. A field is now named by its label, or "(password field)", "(text area)" and the like, never by what it holds.
+- Fields that hold a secret without being `type=password` are hidden from the agent like passwords: card numbers and security codes, one-time codes, PINs, fields named like `confirmPassword`, and fields a page masks with CSS.
+
 **Tests and CI**
 - CI now runs the browser-free suites (MCP server, helper socket auth and hostile clients, version compatibility, setup/doctor, activity-log privacy, PDF text) as a blocking step on Firefox latest, 152.0 and Node 20/24. `npm run test:offline` runs the same set; `npm run test:all` now really runs every suite that needs no internet.
 - A suite that can't run (no display, `.test` host names that don't resolve to this computer) is reported NOT RUN and fails `run-suites.mjs` with exit code 2, instead of counting as passed.

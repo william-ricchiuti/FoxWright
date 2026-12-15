@@ -4,6 +4,7 @@
 
 import { generateAriaTree, renderAriaTreeAsJSON } from '../../vendor/playwright/injected/ariaSnapshot';
 import { renderAriaSnapshotAsYaml } from '../../vendor/playwright/isomorphic/ariaSnapshotRenderer';
+import { isSecretInput } from './secrets';
 
 declare const browser: any;
 
@@ -328,10 +329,22 @@ function tokens(s: string): string[] {
   return s.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(t => t && !STOP.has(t));
 }
 
-/** Accessible-ish name of an element we have no outline node for (hidden content, expanders). */
+/**
+ * Accessible-ish name of an element we have no outline node for (hidden content, expanders).
+ * A form field is named by its label, never by what it holds: a hidden password, a draft in a
+ * textarea or a filled-in field would otherwise be printed as the field's name.
+ */
 function plainName(el: Element): string {
   const h = el as HTMLElement;
-  const n = el.getAttribute('aria-label') || (h instanceof HTMLInputElement ? (h.labels?.[0]?.textContent || h.placeholder || h.value) : '') || h.textContent || el.getAttribute('title') || '';
+  const labelledBy = (el.getAttribute('aria-labelledby') || '').split(/\s+/).filter(Boolean).map(id => el.ownerDocument.getElementById(id)?.textContent || '').join(' ');
+  let n = el.getAttribute('aria-label') || labelledBy;
+  if (!n && (h instanceof HTMLInputElement || h instanceof HTMLTextAreaElement || h instanceof HTMLSelectElement)) {
+    const buttonish = h instanceof HTMLInputElement && /^(submit|button|reset|image)$/.test(h.type);
+    n = h.labels?.[0]?.textContent || (h instanceof HTMLSelectElement ? '' : h.placeholder) || el.getAttribute('title')
+      || (buttonish ? (h as HTMLInputElement).value || el.getAttribute('alt') || '' : '')
+      || (isSecretInput(h) ? '(password field)' : h instanceof HTMLTextAreaElement ? '(text area)' : h instanceof HTMLSelectElement ? '(list)' : `(${(h as HTMLInputElement).type || 'text'} field)`);
+  }
+  n = n || h.textContent || el.getAttribute('title') || '';
   return n.replace(/\s+/g, ' ').trim().slice(0, 100);
 }
 
