@@ -61,6 +61,11 @@ jobs:
         run: |
           node test/e2e-storebuild.mjs
           FOXWRIGHT_E2E_TRUSTED=1 node test/e2e-storebuild.mjs
+      # First-run setup page, popup diagnosis and activity log; permission modes (read only, 1-hour
+      # approvals, upgrades, confirmations, private windows, containers, revoked host access) in both
+      # input modes (the suite runs its own trusted phase). Needs the .test hosts entries above.
+      - name: Onboarding and permission modes
+        run: node test/run-suites.mjs e2e-onboarding e2e-permission-modes
       # Headful under Xvfb (xdotool presses real keys). Known limits are reported as "~ known limit"
       # and don't fail the job; one that starts passing does (see KNOWN_LIMITS in test/gap-lib.mjs).
       - name: Gap suites (boundary, fuzz, hostile pages, persistence, secrets, Stop, trusted input)
