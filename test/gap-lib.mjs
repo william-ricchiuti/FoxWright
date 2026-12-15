@@ -7,6 +7,7 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
+import dns from 'node:dns/promises';
 import { fileURLToPath } from 'node:url';
 import { setCurrentTest } from './harness.mjs';
 import { WebSocket } from './ws-shim.mjs';
@@ -79,7 +80,28 @@ export function runner(suite) {
  *   /log?...                      records the hit (see hits) and returns 204
  *   /<fixture file>               test/fixtures file, with :8765/:8766/:8767 replaced by the real ports
  */
+export const TEST_HOSTS = ['a.test', 'sub.a.test', 'b.test', 'c.test', 'xn--pple-43d.test'];
+
+/**
+ * The suites' host names must reach this computer. If one resolves elsewhere (a real DNS answer for
+ * .test, a missing /etc/hosts line), the suite can't test anything and would talk to someone else's
+ * server: stop it before Firefox starts, as "not run", never as a pass.
+ */
+export async function requireTestHosts() {
+  const bad = [];
+  for (const h of TEST_HOSTS) {
+    const addrs = await dns.lookup(h, { all: true }).catch(() => []);
+    if (!addrs.length || addrs.some(a => a.address !== '127.0.0.1' && a.address !== '::1'))
+      bad.push(`${h} -> ${addrs.map(a => a.address).join(', ') || 'no address'}`);
+  }
+  if (bad.length) {
+    console.error(`BLOCKED (not run): these host names must resolve to 127.0.0.1 (add them to /etc/hosts):\n  ${bad.join('\n  ')}`);
+    process.exit(3);
+  }
+}
+
 export async function extraServer(P1, P2) {
+  await requireTestHosts();
   const hits = [];
   const flips = {};
   const fixtures = path.join(root, 'test', 'fixtures');

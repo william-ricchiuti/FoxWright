@@ -162,7 +162,11 @@ await test('the launcher starts the helper; with the stable link gone it falls b
   l = runLauncher(main);
   expect(l.code === 0 && /helper starting/.test(l.log), `code ${l.code}\n${l.err}\n${l.log}`);
   const r = main.run(['doctor']);
-  expect(new RegExp(`Launcher uses Node.js [\\d.]+ at ${process.execPath.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} \\(.*is gone\\)`).test(r.out), r.out);
+  // Doctor may name another path to this same Node binary (with /bin -> /usr/bin, a system Node at
+  // /usr/bin/node is also /bin/node): compare the file it names, not the spelling.
+  const m = /Launcher uses Node\.js [\d.]+ at (.+?) \(.*is gone\)/.exec(r.out);
+  expect(m, r.out);
+  expect(fs.realpathSync(m[1]) === fs.realpathSync(process.execPath), `doctor names ${m[1]}, which is not this Node (${process.execPath})\n${r.out}`);
 });
 
 await test('doctor: Firefox not running; stale registry entries of dead helpers are cleaned up', () => {
@@ -377,10 +381,13 @@ await test('doctor: a Snap or Flatpak Firefox that is the only one installed is 
   expect(only(['/snap/bin/firefox']) === 'snap', `snap only: ${only(['/snap/bin/firefox'])}`);
   expect(only([path.join(sb.home, '.var', 'app', 'org.mozilla.firefox')]) === 'flatpak', 'flatpak only');
   // Ubuntu's /usr/bin/firefox wrapper script for the Snap is not another Firefox; a real binary is.
+  // Only the Snap and this sandbox's files exist here: a Firefox installed on the test machine
+  // (GitHub's Ubuntu image has /usr/lib/firefox) must not decide the result.
+  const inSandbox = p => p === '/snap/bin/firefox' || (p.startsWith(sb.home + path.sep) && fs.existsSync(p));
   fs.writeFileSync(path.join(sb.bin, 'firefox'), '#!/bin/sh\nexec /snap/bin/firefox "$@"\n', { mode: 0o755 });
-  expect(S.sandboxedFirefoxOnly({ home: sb.home, env: { PATH: sb.bin }, exists: p => p === '/snap/bin/firefox' || fs.existsSync(p) }) === 'snap', 'the Snap wrapper script counted as a Firefox');
+  expect(S.sandboxedFirefoxOnly({ home: sb.home, env: { PATH: sb.bin }, exists: inSandbox }) === 'snap', 'the Snap wrapper script counted as a Firefox');
   fs.writeFileSync(path.join(sb.bin, 'firefox'), Buffer.alloc(20000, 1), { mode: 0o755 });
-  expect(S.sandboxedFirefoxOnly({ home: sb.home, env: { PATH: sb.bin }, exists: p => p === '/snap/bin/firefox' || fs.existsSync(p) }) === null, 'a real Firefox next to the Snap');
+  expect(S.sandboxedFirefoxOnly({ home: sb.home, env: { PATH: sb.bin }, exists: inSandbox }) === null, 'a real Firefox next to the Snap');
 }, { skip: !isLinux && 'Linux only' });
 
 await test('LibreWolf/Floorp in ~/.config use the Firefox registration; ~/.librewolf gets its own', () => {

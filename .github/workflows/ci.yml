@@ -37,10 +37,6 @@ jobs:
           npm ci --prefix host
       - name: Versions agree
         run: node scripts/version.mjs check
-      - name: BiDi client (fake Firefox, no browser needed)
-        run: node test/bidi-connect.mjs
-      - name: Cleanup of an install from before the rename
-        run: node test/rename-cleanup.mjs
       - name: Build extension, helper and fixtures
         run: |
           npm run build
@@ -49,8 +45,11 @@ jobs:
         run: |
           npx web-ext lint --source-dir dist/store
           npx web-ext lint --source-dir dist/full
-      - name: Startup guards (settings load order, helper without a writable log; no browser needed)
-        run: node test/startup-guards.mjs
+      # MCP server, helper socket auth and hostile clients, compatibility, setup/doctor, startup
+      # guards, BiDi client (fake Firefox), rename cleanup, activity-log privacy, PDF text. No browser.
+      # The runner exits non-zero if any suite fails or can't run.
+      - name: Offline suites (no browser needed)
+        run: node test/run-suites.mjs offline
       # The tests set up their own copy of the helper in a temporary HOME (see test/harness.mjs).
       - name: End-to-end tests (synthetic input)
         run: node test/e2e.mjs
@@ -101,8 +100,8 @@ jobs:
           npm ci --prefix host
           npm run build
           node test/build-fixtures.mjs
-      - name: BiDi client (fake Firefox)
-        run: node test/bidi-connect.mjs
+      - name: Offline suites on Node ${{ matrix.node }} (no browser needed)
+        run: node test/run-suites.mjs offline
       - name: Suites on Node ${{ matrix.node }}
         run: |
           node test/run-suites.mjs e2e e2e-safety e2e-permissions e2e-store e2e-storebuild e2e-resilience e2e-multi
