@@ -235,13 +235,114 @@ function readDesktopConfig(cfgPath) {
   return { cfg, text };
 }
 
+/**
+ * Write a file Foxwright owns in one step: a new temporary file next to it (created exclusively, so
+ * an existing file or link there is never written through), then renamed over the target. A link
+ * planted at the target is replaced, not followed, and a crash never leaves half a file.
+ */
+export function writeOwnFile(file, data, opts = {}) {
+  const tmp = path.join(path.dirname(file), `.${path.basename(file)}.${process.pid}.${Date.now().toString(36)}.tmp`);
+  try {
+    fs.writeFileSync(tmp, data, { ...opts, flag: 'wx' });
+    if (opts.mode !== undefined && !isWin)
+      fs.chmodSync(tmp, opts.mode);
+    fs.renameSync(tmp, file);
+  } catch (e) {
+    try {
+      fs.rmSync(tmp, { force: true });
+    } catch { /* ignore */ }
+    throw e;
+  }
+}
+
+/**
+ * Write an AI client's settings file, which is the user's, not Foxwright's: if it is a link (a
+ * dotfiles repository, say), the file it points to is replaced, so the link keeps working.
+ */
+function writeUserFile(file, data) {
+  let target = file;
+  try {
+    target = fs.realpathSync(file);
+  } catch { /* doesn't exist yet */ }
+  writeOwnFile(target, data);
+}
+
 const backedUp = new Set();
-/** Copy `file` to `file.bak`, once per run: a second write in the same run must not replace the copy of the original. */
+/**
+ * Copy `file` to `file.bak` before setup changes it, once per run. An existing backup is never
+ * replaced: the first one is the copy of the original, later ones get a number (file.bak.2, ...).
+ */
 function backupOnce(file) {
   if (backedUp.has(file) || !fs.existsSync(file))
     return;
-  fs.copyFileSync(file, file + '.bak');
-  backedUp.add(file);
+  for (let n = 1; n < 1000; n++) {
+    try {
+      fs.copyFileSync(file, n === 1 ? file + '.bak' : `${file}.bak.${n}`, fs.constants.COPYFILE_EXCL);
+      backedUp.add(file);
+      return;
+    } catch (e) {
+      if (e.code !== 'EEXIST')
+        throw e;
+    }
+  }
+}
+
+/**
+ * One setup (or uninstall) at a time: two at once could interleave their writes. A lock left by a
+ * run that crashed (its process is gone, or it is over 10 minutes old) is taken over.
+ */
+export function takeSetupLock() {
+  const file = path.join(foxwrightDir(), 'setup.lock');
+  fs.mkdirSync(foxwrightDir(), { recursive: true });
+  for (let i = 0; i < 2; i++) {
+    try {
+      fs.writeFileSync(file, JSON.stringify({ pid: process.pid, at: Date.now() }), { flag: 'wx', mode: 0o600 });
+      const release = () => {
+        try {
+          if (JSON.parse(fs.readFileSync(file, 'utf8')).pid === process.pid)
+            fs.rmSync(file, { force: true });
+        } catch { /* gone */ }
+      };
+      process.on('exit', release);
+      return release;
+    } catch (e) {
+      if (e.code !== 'EEXIST')
+        throw e;
+      let held = null;
+      try {
+        held = JSON.parse(fs.readFileSync(file, 'utf8'));
+      } catch { /* unreadable: stale */ }
+      const fresh = held && Number.isInteger(held.pid) && pidAlive(held.pid) && Date.now() - held.at < 10 * 60 * 1000;
+      if (fresh)
+        return null;
+      fs.rmSync(file, { force: true });
+    }
+  }
+  return null;
+}
+
+/**
+ * The installed helper's version, read from the files setup wrote, never by running the helper (a
+ * changed or planted file in ~/.foxwright would otherwise run as part of doctor).
+ */
+export function installedVersion() {
+  const ok = (v) => (typeof v === 'string' && /^\d+\.\d+\.\d+[\w.+-]{0,40}$/.test(v.trim()) ? v.trim() : null);
+  try {
+    const marker = path.join(appDir(), 'VERSION');
+    if (fs.lstatSync(marker).isFile()) {
+      const v = ok(fs.readFileSync(marker, 'utf8'));
+      if (v)
+        return v;
+    }
+  } catch { /* no marker: an install from before 0.8.4 */ }
+  try {
+    if (!fs.lstatSync(appScript()).isFile())
+      return null;
+    // The bundle defines it as: VERSION = true ? "0.8.3" : "0.0.0"
+    return ok(/\bVERSION\d* = true \? "([^"]{1,60})"/.exec(fs.readFileSync(appScript(), 'utf8'))?.[1]);
+  } catch {
+    return null;
+  }
 }
 
 let chosenNodes = null;
@@ -449,7 +550,7 @@ function removeOldInstall(old, label, { quiet = false } = {}) {
     if (e && JSON.stringify(e.args || []).match(oldHelper)) {
       delete cfg.mcpServers[old];
       backupOnce(cfgPath);
-      fs.writeFileSync(cfgPath, JSON.stringify(cfg, null, 2) + '\n');
+      writeUserFile(cfgPath, JSON.stringify(cfg, null, 2) + '\n');
       did.claudeDesktop = true;
       say(`Removed the old "${old}" entry from Claude Desktop (${cfgPath}).`);
     }
@@ -629,6 +730,11 @@ export async function setup(flags) {
     process.exit(1);
   }
 
+  if (!takeSetupLock()) {
+    console.error(`Another Foxwright setup is running right now (${path.join(foxwrightDir(), 'setup.lock')}). Wait for it to finish, then run this command again if you still need to.`);
+    process.exit(1);
+  }
+
   // Never put an older helper over a newer one: a bare `npx foxwright-firefox setup` can run a stale
   // copy from the npx cache. Checked before anything is changed or stopped.
   const newer = fs.existsSync(appScript()) ? installedVersion() : null;
@@ -655,12 +761,13 @@ export async function setup(flags) {
   mkdirTracked(appDir(), created);
   if (!isWin)
     fs.chmodSync(foxwrightDir(), 0o700);
-  fs.copyFileSync(self, appScript());
+  writeOwnFile(appScript(), fs.readFileSync(self));
+  writeOwnFile(path.join(appDir(), 'VERSION'), VERSION + '\n');
   console.log(c.ok(`Installed helper ${VERSION} to ${appScript()}`));
 
   // 2. Launcher Firefox can execute (it can't pass interpreter args itself).
   const nodes = chooseNodes();
-  fs.writeFileSync(wrapperPath(), launcherScript(nodes.launcher), isWin ? {} : { mode: 0o755 });
+  writeOwnFile(wrapperPath(), launcherScript(nodes.launcher), isWin ? {} : { mode: 0o755 });
   if (!isWin)
     fs.chmodSync(wrapperPath(), 0o755);
   console.log(c.ok(`Wrote launcher ${wrapperPath()} (uses Node at ${nodes.launcher[0]}${nodes.launcher.length > 1 ? `; falls back to ${nodes.launcher.slice(1).join(', ')}` : ''}, then \`node\` on PATH)`));
@@ -674,7 +781,7 @@ export async function setup(flags) {
     type: 'stdio',
     allowed_extensions: EXTENSION_IDS,
   };
-  fs.writeFileSync(manifestFile(), JSON.stringify(manifest, null, 2) + '\n');
+  writeOwnFile(manifestFile(), JSON.stringify(manifest, null, 2) + '\n');
   if (isWin)
     execFileSync('reg', ['add', REG_KEY, '/ve', '/t', 'REG_SZ', '/d', manifestFile(), '/f'], { stdio: 'ignore' });
   console.log(c.ok(`Registered with Firefox: ${manifestFile()}${isWin ? ` (+ registry ${REG_KEY})` : ''}`));
@@ -682,7 +789,7 @@ export async function setup(flags) {
   for (const [name, dir] of others.write) {
     try {
       mkdirTracked(dir, created);
-      fs.writeFileSync(path.join(dir, `${HOST_NAME}.json`), JSON.stringify(manifest, null, 2) + '\n');
+      writeOwnFile(path.join(dir, `${HOST_NAME}.json`), JSON.stringify(manifest, null, 2) + '\n');
       console.log(c.ok(`Also registered with ${name}: ${dir}`));
     } catch (e) {
       console.log(c.warn(`Couldn't register with ${name} (${e.message}).`));
@@ -697,12 +804,12 @@ export async function setup(flags) {
   const compat = { ...manifest, name: OLD_HOST_NAME };
   const compatFile = path.join(nativeManifestDir(), `${OLD_HOST_NAME}.json`);
   try {
-    fs.writeFileSync(compatFile, JSON.stringify(compat, null, 2) + '\n');
+    writeOwnFile(compatFile, JSON.stringify(compat, null, 2) + '\n');
     if (isWin)
       execFileSync('reg', ['add', OLD_REG_KEY, '/ve', '/t', 'REG_SZ', '/d', compatFile, '/f'], { stdio: 'ignore' });
     for (const [, dir] of others.write) {
       try {
-        fs.writeFileSync(path.join(dir, `${OLD_HOST_NAME}.json`), JSON.stringify(compat, null, 2) + '\n');
+        writeOwnFile(path.join(dir, `${OLD_HOST_NAME}.json`), JSON.stringify(compat, null, 2) + '\n');
       } catch { /* that browser just won't have it */ }
     }
     console.log(c.ok('Also registered for the extension\'s 0.6 versions (then called Zenko), until Firefox updates them.'));
@@ -753,7 +860,7 @@ export async function setup(flags) {
         if (next !== text) {
           mkdirTracked(path.dirname(cfgPath), created);
           backupOnce(cfgPath);
-          fs.writeFileSync(cfgPath, next);
+          writeUserFile(cfgPath, next);
         }
         console.log(c.ok(`Added Foxwright to Claude Desktop (${cfgPath}). Quit Claude Desktop completely (not just its window) and open it again to load it.`));
         hooked.push('Claude Desktop');
@@ -775,7 +882,7 @@ export async function setup(flags) {
         const was = displayCmd([String(e.command), ...(Array.isArray(e.args) ? e.args.map(String) : [])]);
         cfg.mcpServers.foxwright = { ...e, command, args };
         backupOnce(cfgPath);
-        fs.writeFileSync(cfgPath, JSON.stringify(cfg, null, 2) + '\n');
+        writeUserFile(cfgPath, JSON.stringify(cfg, null, 2) + '\n');
         console.log(c.ok(`Updated Foxwright's entry in Claude Desktop (${cfgPath}): it now starts ${displayCmd([command, ...args])} (was ${was}). Quit Claude Desktop completely and open it again to load it.`));
       }
     } catch (e) {
@@ -783,7 +890,7 @@ export async function setup(flags) {
     }
   }
   try {
-    fs.writeFileSync(createdDirsFile(), JSON.stringify([...new Set([...readCreatedDirs(), ...created])], null, 2) + '\n');
+    writeOwnFile(createdDirsFile(), JSON.stringify([...new Set([...readCreatedDirs(), ...created])], null, 2) + '\n');
   } catch { /* uninstall then leaves empty folders behind; harmless */ }
 
   // 5. A Firefox that is open still runs the helper this setup replaced: stop it, and the extension
@@ -1066,15 +1173,6 @@ export function extensionInProfiles(roots = profileRoots()) {
   return { profiles, found };
 }
 
-/** The installed helper's version, by asking it (the launcher's Node, else this one). */
-function installedVersion(node) {
-  try {
-    return execFileSync(node && fs.existsSync(node) ? node : process.execPath, [appScript(), '--version'], { encoding: 'utf8', timeout: 15000, stdio: ['ignore', 'pipe', 'ignore'] }).trim() || null;
-  } catch {
-    return null;
-  }
-}
-
 function logTail(n = 3) {
   try {
     const lines = fs.readFileSync(logPath(), 'utf8').trimEnd().split('\n');
@@ -1164,7 +1262,7 @@ export async function doctor({ share = false } = {}) {
     nodes = launcherNodes(fs.readFileSync(wrapperPath(), 'utf8'));
   const usable = nodes.find(n => fs.existsSync(n));
   // The installed script is ours. Use this process's Node for the shareable report.
-  const installed = hasApp ? installedVersion(share ? null : usable) : null;
+  const installed = hasApp ? installedVersion() : null;
   if (hasApp)
     report.push(`Installed helper: ${reportVersion(installed)}`);
   if (hasApp)
@@ -1373,6 +1471,10 @@ export async function doctor({ share = false } = {}) {
 // ---------- uninstall ----------
 
 export async function uninstall() {
+  if (fs.existsSync(foxwrightDir()) && !takeSetupLock()) {
+    console.error(`A Foxwright setup is running right now (${path.join(foxwrightDir(), 'setup.lock')}). Wait for it to finish, then run uninstall again.`);
+    process.exit(1);
+  }
   const createdDirs = readCreatedDirs(); // read before ~/.foxwright goes
   const extra = extraManifestDirs().map(([, d]) => d);
   // The registrations under the old name are ours only if they point at this helper's launcher.
@@ -1420,16 +1522,23 @@ export async function uninstall() {
       if (isEmptyDesktopConfig(cfg)) {
         // Nothing but our entry was in it: setup made this file, so take it (and its backup) away.
         fs.rmSync(cfgPath, { force: true });
-        let bak = null;
+        // Its backups too (.bak, .bak.2, ...), when they hold nothing but Foxwright either.
+        let names = [];
         try {
-          bak = JSON.parse(fs.readFileSync(cfgPath + '.bak', 'utf8'));
-        } catch { /* none */ }
-        if (bak && isEmptyDesktopConfig(bak, ['foxwright']))
-          fs.rmSync(cfgPath + '.bak', { force: true });
+          names = fs.readdirSync(path.dirname(cfgPath)).filter(n => n === path.basename(cfgPath) + '.bak' || new RegExp(`^${path.basename(cfgPath).replace(/\./g, '\\.')}\\.bak\\.\\d+$`).test(n));
+        } catch { /* folder gone */ }
+        for (const n of names) {
+          let bak = null;
+          try {
+            bak = JSON.parse(fs.readFileSync(path.join(path.dirname(cfgPath), n), 'utf8'));
+          } catch { /* unreadable: keep it */ }
+          if (bak && isEmptyDesktopConfig(bak, ['foxwright']))
+            fs.rmSync(path.join(path.dirname(cfgPath), n), { force: true });
+        }
         console.log(c.ok(`Removed Foxwright from Claude Desktop (deleted ${cfgPath}, which held nothing else).`));
       } else {
         backupOnce(cfgPath);
-        fs.writeFileSync(cfgPath, JSON.stringify(cfg, null, 2) + '\n');
+        writeUserFile(cfgPath, JSON.stringify(cfg, null, 2) + '\n');
         console.log(c.ok(`Removed Foxwright from Claude Desktop (${cfgPath}).`));
       }
     }
