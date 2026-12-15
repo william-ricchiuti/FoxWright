@@ -51,6 +51,31 @@ Foxwright was called Zenko until version 0.7.0, and Kitsune before 0.6.0.
 
 Source code, documentation and test results: https://github.com/william-ricchiuti/FoxWright
 
+## Release notes for 0.9.0 ("Version notes", shown to users)
+
+Paste into the version's release notes. Written for people using the add-on.
+
+```
+Safety release. No new permissions. Update the helper too: run "npx foxwright-firefox@latest setup" once, then restart your AI app.
+
+Passwords and other secrets:
+- A password shown with a page's "Show password" button no longer appears in screenshots, zoom, GIFs or attached screenshots: secret fields are greyed out.
+- Card numbers, security codes, one-time codes and PINs are hidden from the agent like passwords.
+
+Stop and permission windows:
+- Stop also cancels what was approved just before it, even after you resume.
+- When the agent gives up on a request, only its own permission windows close.
+
+Read-only sites:
+- On a site you approved "read only", opening another page asks you first. Loading a page can sign you out or confirm a link on some sites.
+
+Containers:
+- Approvals are per Firefox container: approving a site in normal tabs doesn't approve it in your Work or Banking container.
+
+Uploads:
+- You approve exactly the files that are attached (at most 20, all listed); a file changed after you click Upload is refused. Uploads need this version of both the extension and the helper.
+```
+
 ## Release notes for 0.8.3 ("Version notes", shown to users)
 
 Paste into the version's release notes. Written for people using the add-on.

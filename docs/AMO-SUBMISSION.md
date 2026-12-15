@@ -36,6 +36,31 @@ Build: scripts are bundled with esbuild. The source zip has BUILDING.txt with ex
 To test: npx foxwright-firefox setup (or from the source zip: npm ci --prefix host && npm run build --prefix host && node host/dist/foxwright.mjs setup), connect an MCP client (claude mcp add foxwright -- node ~/.foxwright/app/foxwright.mjs mcp) and ask it to read a page. Foxwright's permission window appears the first time the agent opens a site. test/e2e-safety.mjs covers the permission window and pause controls.
 ```
 
+### 0.9.0 reviewer notes (ready to paste)
+
+Under 3,000 characters, ready to paste. The user-facing version notes are in [amo/LISTING.md](amo/LISTING.md) ("Release notes for 0.9.0").
+
+```text
+New in 0.9.0: safety fixes from a security review. No new permissions, no new data collection, manifest permissions unchanged.
+
+What changed in the add-on (src/background, src/content, extension/prompt, extension/popup):
+- Secret fields: content/content.js classifies card number, security code, one-time code, PIN and CSS-masked inputs like password fields and never puts their values in tool output. Screenshots and zoom grey these fields out: the content script reports their rectangles (secretRects), measured before and after tabs.captureTab, and background/tools.js paints over them on an OffscreenCanvas. A frame that can't be checked is greyed out whole; if the page can't be checked, no image is returned.
+- Stop: pressing Stop now also voids approvals given just before it, also after Resume (a counter in background/state.js, checked before any message reaches the page).
+- Permission windows: cancelling one request closes only the windows that request waits on. The dialog answer set by handle_dialog is single-use and expires after 60 s.
+- Read-only sites: opening another page there now asks the user first in the extension's own window.
+- Firefox containers: site approvals are kept per container (tab.cookieStoreId from the tabs API; container approvals are stored as "origin#cookieStoreId" in storage.local).
+- Uploads: the user approves an exact list of at most 20 files; the background script checks the received files against a SHA-256 digest of that list (crypto.subtle) before attaching them. Nothing new is read from disk by the add-on.
+- New optional policy key dialogPolicySec (managed storage), used by tests.
+
+Foxwright lets a user-installed local AI agent operate tabs in a dedicated Foxwright tab group. Page content travels only through runtime.connectNative('foxwright') to the helper the user installs (npx foxwright-firefox@0.9.0 setup; source in host/). The extension does nothing until the helper is installed and an agent connects.
+
+Permissions (unchanged): nativeMessaging (the only data channel, to the local helper); <all_urls> and scripting (packaged scripts in agent tabs, only after the user approves the site in an extension-owned window); tabs/tabGroups (the agent's own tab group); webNavigation (frame-origin checks, page loads); webRequest (non-blocking, read_network_requests); storage; alarms.
+
+This listed build cannot execute agent-supplied JavaScript strings; javascript_tool is compiled out. All injected code is packaged. Private tabs are refused. The activity log stays on the device.
+
+Scripts are bundled with esbuild; the source ZIP's BUILDING.txt rebuilds a byte-identical add-on. To test: npm ci --prefix host && npm run build --prefix host && node host/dist/foxwright.mjs setup, connect an MCP client and ask it to read a page; approve the site when the window appears.
+```
+
 ### 0.8.3 reviewer notes (ready to paste)
 
 Under 3,000 characters, ready to paste. The user-facing version notes are in [amo/LISTING.md](amo/LISTING.md) ("Release notes for 0.8.3").
