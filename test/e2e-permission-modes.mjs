@@ -418,6 +418,47 @@ await test('screenshot: a page that moves to another unapproved site while the p
   await noWindow(h.call('navigate', { tabId, url: `${S}/consequence.html` }));
 });
 
+await test('navigate: a page that moves on by itself while the permission window is open is not reported as the requested navigation', async () => {
+  const Z = `http://xn--pple-43d.test:${P2}`; // not approved anywhere in this suite
+  const redirected = `${S}/basic.html?moved-on-its-own`;
+  expect(!(await noWindow(h.call('navigate', { tabId, url: `${S}/goto.html?ms=1500&to=${encodeURIComponent(redirected)}` }))).isError, 'navigate');
+  const call = h.call('navigate', { tabId, url: `${Z}/basic.html?asked-for` });
+  const w = await d.promptWindow(15000);
+  // The page's own navigation happens while the person reads the window.
+  for (let i = 0; i < 80 && !(await d.contexts()).some(c => c.url.includes('moved-on-its-own')); i++)
+    await sleep(100);
+  await sleep(300);
+  await d.answer('once', w);
+  const r = await call;
+  expect(!r.isError && r.text.includes('asked-for') && !r.text.includes('moved-on-its-own'), 'navigate reported the page\'s own navigation instead of the one it was asked for: ' + r.text.slice(0, 200));
+  await noWindow(h.call('navigate', { tabId, url: `${S}/consequence.html` }));
+});
+
+await test('internal _mark (real input finds frames with it) does not touch a frame from a site the user hasn\'t approved', async () => {
+  const { openHelper } = await import('./helper-socket.mjs');
+  const F = `http://c.test:${P2}/basic.html?unapproved-frame`; // port P2: not the approved c.test:P3
+  expect(!(await noWindow(h.call('navigate', { tabId, url: `${S}/frame-param.html?f=${encodeURIComponent(F)}` }))).isError, 'navigate');
+  await sleep(800);
+  // An extension's frameId for a subframe is its BrowsingContext id.
+  const frameId = await chromeEval(d, `(() => { const find = (bc) => { if (bc.currentURI?.spec?.includes('unapproved-frame')) return bc.id; for (const c of bc.children) { const x = find(c); if (x) return x; } return 0; }; for (const b of gBrowser.browsers) { const x = find(b.browsingContext); if (x) return x; } return 0; })()`);
+  expect(frameId, 'could not find the frame\'s id');
+  const raw = await openHelper(h.sock);
+  try {
+    raw.send({ type: 'request', id: 1, tool: '_mark', args: { tabId, frameId, token: 'probe-x' } });
+    for (let i = 0; i < 60 && !raw.messages.some(m => m.type === 'response'); i++)
+      await sleep(50);
+  } finally {
+    raw.destroy();
+  }
+  const all = [];
+  const walk = (cs) => { for (const c of cs || []) { all.push(c); walk(c.children); } };
+  walk(await d.contexts());
+  const frame = all.find(c => c.url.includes('unapproved-frame'));
+  expect(frame, 'the unapproved frame never loaded');
+  const tag = JSON.parse(await d.evalIn(frame.context, `JSON.stringify(document.documentElement.getAttribute('data-foxwright-probe'))`));
+  expect(tag === null, `_mark wrote into a frame of a site nobody approved: ${tag}`);
+});
+
 await test('JSON re-fetch (get_page_text) never follows a redirect', async () => {
   // Firefox resolves *.test only for page loads in this setup, not for the extension's own fetch: use 127.0.0.1.
   const R = `http://127.0.0.1:${P3}`;

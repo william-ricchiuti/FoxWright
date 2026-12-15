@@ -138,6 +138,18 @@ await bidi.close();
 await new Promise(r => setTimeout(r, 100));
 check(active === null, 'close() releases the session', 'the fake Firefox still has an active session');
 
+// Which site real input counts for: the same rules as the extension's site approvals.
+const { siteOfUrl } = await import(path.join(root, 'host/src/sites.js'));
+const sites = [
+  ['https://a.test/x?y#z', 'https://a.test'], ['http://a.test:8080/', 'http://a.test:8080'],
+  ['file:///home/u/docs/a.html', 'file:///home/u/docs/'], ['blob:https://a.test/1234-5678', 'https://a.test'],
+  ['about:blank', 'inherits:'], ['about:srcdoc', 'inherits:'],
+  ['data:text/html,<input>', ''], ['javascript:alert(1)', ''], ['moz-extension://abc/p.html', ''], ['about:config', ''], ['', ''], [undefined, ''],
+];
+for (const [u, want] of sites)
+  check(siteOfUrl(u) === want, `real input: ${u || '(no address)'} counts as ${want || 'no site (refused)'}`, `got ${JSON.stringify(siteOfUrl(u))}`);
+check(siteOfUrl('file:///home/u/other/a.html') !== siteOfUrl('file:///home/u/docs/a.html'), 'real input: a sibling folder is another site', 'same site');
+
 server.close();
 console.log(failed ? `\n${failed} failed` : '\nall passed');
 process.exit(failed ? 1 : 0);

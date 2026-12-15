@@ -10,6 +10,7 @@
 - Pressing Stop now also voids what was approved just before it: an action whose permission or confirmation window was answered at the same moment, or an approved upload waiting to be sent, does not happen, even after Resume.
 - When the AI client gives up on one call, only the windows that call waits on close; another call's window (another tab) stays open. The page's own typing loop is told to stop too.
 - `handle_dialog`'s answer is used once, by a confirm() or prompt() (a prompt() only when it gives text to enter), within 60 seconds on the same page; an alert no longer uses it up, and Stop clears it.
+- With "Ask before sending, buying or deleting" on, a confirmation is for the site it was given on: if the tab moves to another site (even an approved one) while the window is open, the action isn't done there. Real (trusted) input follows the same site rules as the extension: a frame that turns into a data: or other non-web address gets no input, and hovering and both ends of a drag are checked too.
 - Real (trusted) typing, key presses, scrolling and dragging stop at the next chunk when the AI client gives up on the call, instead of typing the rest. The result says how much was already sent.
 
 **Setup and helper**
