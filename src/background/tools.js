@@ -1233,6 +1233,9 @@ export const tools = {
       await ensureOriginPermission(url, undefined, 'read', tab.id); // ask before sending the user's cookies anywhere new (no tab title: it's the page being left, not the site asked about)
       await requireTab(tab.id); // the user may have dragged the tab out of the group while answering
       assertLive(tab.id);
+      // Count loads from here: one the page started while the permission window was open (a
+      // redirect, a meta refresh) is not the navigation the agent asked for.
+      navSince = Date.now();
       await browser.tabs.update(tab.id, { url });
       requested = url;
     }
@@ -1792,6 +1795,9 @@ export const tools = {
     // Tag a document so the BiDi side can find the matching browsing context.
     const tab = await requireTab(args.tabId);
     await ensurePermission(tab);
+    // The frame's own site must be approved too: nothing of Foxwright's goes into another site's frame.
+    if (!(await isFrameAllowed(tab.id, args.frameId || 0)))
+      throw new Error('That frame shows a site the user hasn\'t approved.');
     await browser.scripting.executeScript({
       target: { tabId: tab.id, frameIds: [args.frameId || 0] },
       func: (token) => { document.documentElement.setAttribute('data-foxwright-probe', token); },
@@ -1939,6 +1945,8 @@ export const tools = {
   /** After a trusted click: descriptions of the element the click landed on and its ancestors (approved sites only). */
   async _click_check(args) {
     const tab = await requireTab(args.tabId);
+    if (!(await isFrameAllowed(tab.id, args.frameId || 0)))
+      return { data: null };
     const [r] = await browser.scripting.executeScript({ target: { tabId: tab.id, frameIds: [args.frameId || 0] }, func: readClickProbe });
     const out = r?.result;
     return { data: out && out.hit && isAllowed(out.origin) ? { hit: out.hit, under: out.under || [] } : null };

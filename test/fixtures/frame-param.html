@@ -1,0 +1,5 @@
+<!doctype html><html><head><meta charset="utf-8"><title>Page with a frame</title></head><body style="font-family:sans-serif">
+<h1>Page with a frame</h1>
+<iframe id="fr" width="400" height="120"></iframe>
+<script>document.getElementById('fr').src = new URLSearchParams(location.search).get('f') || 'about:blank';</script>
+</body></html>

@@ -248,6 +248,8 @@ export function optionConsequence(value: string, origin: string): Consequence | 
 }
 
 /** Same element as the one the person approved (role, name and reason unchanged)? */
+/** The person confirmed `b`: is `a` the same action, on the same site? (The page may have moved
+ *  to another site, even an approved one, while the confirmation window was open.) */
 export function sameConsequence(a: Consequence | null, b: any): boolean {
-  return !!a && !!b && a.role === b.role && a.name === b.name && a.reason === b.reason;
+  return !!a && !!b && a.role === b.role && a.name === b.name && a.reason === b.reason && a.origin === b.origin;
 }

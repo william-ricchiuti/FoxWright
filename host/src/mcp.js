@@ -10,6 +10,7 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { z } from 'zod';
 import { HelperClient, CANCELLED_MSG } from './client.js';
 import { connectedBrowsers } from './browsers.js';
+import { siteOfUrl, INHERITS } from './sites.js';
 import { Bidi } from './bidi.js';
 import { startRecording, stopRecording, clearRecording, isRecording, addFrame, exportGif, frameCount } from './gif.js';
 import { adaptToExtension, explainOldExtensionError, describeVersionMismatch } from './compat.js';
@@ -378,7 +379,7 @@ async function trustedComputerInner(a, st) {
   // rest of the text would land in whatever the next page focuses. So before every chunk of input
   // (and after an Enter, once the navigation it may start has had a moment to begin), check that
   // each context still shows the origin it had when the extension approved the action.
-  const approved = new Map(); // context -> origin
+  const approved = new Map(); // context -> the site it must keep showing (siteOfUrl), or INHERITS + that site
   const progress = {};
   let mark = 0;
   // expect: the origin the extension approved for this frame (_point/_focus), if it said.
@@ -389,9 +390,22 @@ async function trustedComputerInner(a, st) {
     if (ctx === top && beforeUrl !== undefined && originOfUrl(url) !== originOfUrl(beforeUrl))
       throw moved(originOfUrl(url), originOfUrl(beforeUrl));
     // A frame can navigate between the extension's check and here (another site loads into it).
-    if (expect && /^https?:/i.test(url || '') && originOfUrl(url) !== expect)
-      throw moved(originOfUrl(url), expect);
-    approved.set(ctx, originOfUrl(url));
+    // Same rules as the extension's: an http(s) site, a local folder, a blob's page; about:blank and
+    // srcdoc frames take their parent's site (the one the extension approved). Anything else
+    // (data:, an unknown address) gets no input.
+    const site = siteOfUrl(url);
+    if (expect) {
+      if (site === INHERITS) {
+        approved.set(ctx, INHERITS + expect);
+        return;
+      }
+      if (site !== expect)
+        throw moved(site || originOfUrl(url), expect);
+    } else if (!site || site === INHERITS) {
+      if (ctx !== top)
+        throw moved(originOfUrl(url), 'the approved site');
+    }
+    approved.set(ctx, site || originOfUrl(url));
   };
   const VERB = { left_click: 'clicking', right_click: 'right-clicking', double_click: 'double-clicking', triple_click: 'triple-clicking', type: 'typing', key: 'pressing keys', scroll: 'scrolling', left_click_drag: 'dragging', hover: 'hovering' };
   /** The call was cancelled while its input was being delivered: say how much went out. */
@@ -422,9 +436,10 @@ async function trustedComputerInner(a, st) {
     await bidi.waitSettled(ctxs, 3000);
     checkStop();
     for (const [ctx, origin] of approved) {
-      const now = originOfUrl(await bidi.currentUrl(ctx).catch(() => undefined));
-      if (now !== origin)
-        throw moved(now, origin);
+      const url = await bidi.currentUrl(ctx).catch(() => undefined);
+      const site = siteOfUrl(url);
+      if (origin.startsWith(INHERITS) ? site !== INHERITS : (site || originOfUrl(url)) !== origin)
+        throw moved(site && site !== INHERITS ? site : originOfUrl(url), origin.replace(INHERITS, ''));
     }
     mark = bidi.navMark(ctxs);
   };
@@ -468,6 +483,8 @@ async function trustedComputerInner(a, st) {
       const p = await locate();
       if (!p)
         return null;
+      await bind(top);
+      await bind(p.context, p.origin);
       await send(() => bidi.hover(p.context, p.x, p.y));
       summary = `Hovered ${where(p)}.`;
       break;
@@ -531,8 +548,11 @@ async function trustedComputerInner(a, st) {
       // HTML5 drag-and-drop and cross-frame drags work better with the extension's emulation.
       if (!s || !e || s.draggable || s.frameId !== e.frameId)
         return null;
+      // Both ends on the site the extension approved, in the same frame.
+      if (s.origin && e.origin && s.origin !== e.origin)
+        throw Object.assign(new Error(`Not dragging: the start is on ${s.origin} and the end on ${e.origin}. Drag within one site.`), { fromHelper: true });
       await bind(top);
-      await bind(s.context);
+      await bind(s.context, s.origin || e.origin);
       await send(() => bidi.drag(s.context, s.x, s.y, e.x, e.y, guard));
       summary = `Dragged from ${s.target} to ${e.target}.`;
       break;

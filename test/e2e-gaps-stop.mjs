@@ -393,6 +393,32 @@ await test('handle_dialog: the answer expires (5 s in this test) and is cleared 
   expect(out === 'confirm returned false', `an answer given before Stop was used after Resume: ${out}`);
 });
 
+await test('"Ask before sending": the person confirms Send on one site, the tab moves to another approved site with the same button; nothing is sent there', async () => {
+  if (await isPaused())
+    await resume();
+  const P2 = process.env.FOXWRIGHT_P2;
+  await d.evalIn(await popupCtx(), `browser.runtime.sendMessage({ kind: 'setConfirmActions', on: true }).then(() => true)`);
+  try {
+    await h.call('navigate', { tabId, url: `${O}/consequence.html?pin1` });
+    const send = refOf((await h.call('find', { tabId, query: 'Send message' })).text);
+    const click = h.call('computer', { tabId, action: 'left_click', ref: send });
+    const w = await d.promptWindow(10000);
+    // While the window is open, the page moves to another site the agent may also use.
+    const ctx = await ctxFor('consequence.html?pin1');
+    await d.evalIn(ctx, `location.href = 'http://localhost:${P2}/consequence.html?pin2'; true`);
+    const ctx2 = await ctxFor('consequence.html?pin2');
+    for (let i = 0; i < 100 && await d.evalIn(ctx2, 'document.readyState') !== 'complete'; i++)
+      await sleep(50);
+    await d.answer('once', w);
+    const r = await click;
+    const log = await d.evalIn(ctx2, `document.getElementById('log').textContent`);
+    expect(!/SENT/.test(log), `the confirmation given for ${O} sent the message on localhost:${P2}; result: ${r.text.slice(0, 160)}`);
+    expect(r.isError, 'the agent should be told it was not done: ' + r.text.slice(0, 200));
+  } finally {
+    await d.evalIn(await popupCtx(), `browser.runtime.sendMessage({ kind: 'setConfirmActions', on: false }).then(() => true)`);
+  }
+});
+
 d.close();
 await h.stop();
 process.exit(finish());
