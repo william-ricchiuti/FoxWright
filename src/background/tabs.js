@@ -231,7 +231,33 @@ export async function requireTab(tabId) {
   }
   if (!state.groupTabIds.has(tabId))
     throw new Error(`Tab ${tabId} is not in the Foxwright tab group, so the agent may not use it. Use tabs_context_mcp / tabs_create_mcp, or ask the user to drag the tab into the orange "Foxwright" group.`);
+  noteContainer(tab);
   return tab;
+}
+
+// ---------- Firefox containers ----------
+// An approval is for a site in one Firefox container: approving a site in normal tabs doesn't
+// approve it in a "Work" or "Banking" container, where other logins live (D10). Approvals are kept
+// under the origin for normal tabs (so existing approvals and policy lists apply there only) and
+// under "origin#container-id" in a container, which older versions never match.
+const DEFAULT_STORE = 'firefox-default';
+const containerOf = new Map(); // tabId -> cookieStoreId, from the tab objects Foxwright reads
+
+export function noteContainer(tab) {
+  if (tab && typeof tab.id === 'number')
+    containerOf.set(tab.id, tab.cookieStoreId || DEFAULT_STORE);
+}
+
+/** The container of a tab Foxwright has looked at, or null for normal tabs. */
+export function containerOfTab(tabId) {
+  const cs = typeof tabId === 'number' ? containerOf.get(tabId) : undefined;
+  return cs && cs !== DEFAULT_STORE ? cs : null;
+}
+
+/** The key a site's approval is stored under, for this tab. */
+export function siteKey(origin, tabId) {
+  const cs = containerOfTab(tabId);
+  return origin && cs ? `${origin}#${cs}` : origin;
 }
 
 // ---------- permissions ----------
@@ -276,9 +302,10 @@ export function checkAccessible(tab) {
 // highest of its approvals: "Allow all sites" and the policy's "allowed" list are full access.
 export const LEVELS = { read: 1, full: 2 };
 
-export function levelOf(origin) {
+export function levelOf(origin, tabId) {
   if (!origin)
     return null;
+  origin = siteKey(origin, tabId);
   if (state.mode === 'all' || state.managedAllowed.includes(origin))
     return 'full';
   let best = null;
@@ -319,8 +346,8 @@ function expireSoon() {
   }
 }
 
-export function isAllowed(origin) {
-  return levelOf(origin) !== null;
+export function isAllowed(origin, tabId) {
+  return levelOf(origin, tabId) !== null;
 }
 
 const HOUR_MS = 60 * 60 * 1000;
@@ -371,12 +398,13 @@ function notAllowedError(origin, answer) {
  * (they just answered that question); a site that was already read-only asks once to upgrade.
  */
 async function askForOrigin(origin, type, tabTitle, need = 'read', tabId) {
-  const lv = levelOf(origin);
+  const lv = levelOf(origin, tabId);
   if (!lv) {
-    const { answer, level } = await askSite({ type, origin, tabTitle, wants: need, tabId });
+    const container = containerOfTab(tabId);
+    const { answer, level } = await askSite({ type, origin, tabTitle, wants: need, tabId, ...(container ? { container } : {}) });
     if (!['once', 'always', 'hour'].includes(answer))
       throw notAllowedError(origin, answer);
-    grant(origin, answer, level);
+    grant(siteKey(origin, tabId), answer, level);
     await saveSettings();
     if (need === 'full' && level === 'read')
       throw readOnlyError(origin, true);
@@ -387,11 +415,13 @@ async function askForOrigin(origin, type, tabTitle, need = 'read', tabId) {
 }
 
 async function upgradeOrigin(origin, tabTitle, tabId) {
-  if (upgradeDenied.has(origin))
+  const key = siteKey(origin, tabId);
+  if (upgradeDenied.has(key))
     throw readOnlyError(origin, true);
-  const { answer } = await askSite({ type: 'upgrade', origin, tabTitle, tabId });
+  const container = containerOfTab(tabId);
+  const { answer } = await askSite({ type: 'upgrade', origin, tabTitle, tabId, ...(container ? { container } : {}) });
   if (['once', 'always', 'hour'].includes(answer)) {
-    grant(origin, answer, 'full');
+    grant(key, answer, 'full');
     await saveSettings();
     return;
   }
@@ -399,7 +429,7 @@ async function upgradeOrigin(origin, tabTitle, tabId) {
     // Stop answers every open window with "deny": that's not the user declining this site, so
     // don't stop asking after they resume.
     if (!state.paused)
-      upgradeDenied.add(origin);
+      upgradeDenied.add(key);
     throw readOnlyError(origin, true);
   }
   throw new Error(`${origin} is approved for reading only, and waiting for the user to allow clicking and typing there timed out. Ask the user to answer the Foxwright window, then try again.`);
@@ -441,7 +471,7 @@ export async function frameOriginOf(tabId, frameId) {
 /** A frame whose site can't be determined (it vanished, or its address isn't a web page) is not allowed. */
 export async function isFrameAllowed(tabId, frameId) {
   const o = await frameOriginOf(tabId, frameId).catch(() => null);
-  return !!o && isAllowed(o);
+  return !!o && isAllowed(o, tabId);
 }
 
 function unknownFrameError(tabId, frameId) {
@@ -633,7 +663,7 @@ const inContainer = tab => !!tab.cookieStoreId && tab.cookieStoreId !== 'firefox
  */
 async function probeDocType(tab) {
   const o = originOf(tab.url);
-  if (!/^https?:/i.test(tab.url) || !o || !isAllowed(o) || tab.incognito || inContainer(tab))
+  if (!/^https?:/i.test(tab.url) || !o || !isAllowed(o, tab.id) || tab.incognito || inContainer(tab))
     return null;
   const stop = new AbortController();
   const timer = setTimeout(() => stop.abort(), 5000);
@@ -699,14 +729,14 @@ export async function sendContent(tabId, frameId, cmd, args = {}, timeoutMs = 30
   // Fail closed: a frame whose site can't be determined gets no commands at all.
   if (!expectOrigin)
     throw unknownFrameError(tabId, frameId);
-  if (!isAllowed(expectOrigin))
+  if (!isAllowed(expectOrigin, tabId))
     throw new Error(`Foxwright is not allowed to access ${expectOrigin}.`);
   // Commands that change the page need full access to the frame's site; a read-only site asks
   // the person once to allow it (frames from other sites are covered by their own approval).
   const need = commandNeed(cmd, args);
-  if (need === 'full' && levelOf(expectOrigin) !== 'full')
+  if (need === 'full' && levelOf(expectOrigin, tabId) !== 'full')
     await ensureFrameLevel(tabId, frameId, 'full');
-  else if (need === 'keys' && levelOf(expectOrigin) !== 'full') {
+  else if (need === 'keys' && levelOf(expectOrigin, tabId) !== 'full') {
     // Reading keys scroll the page, but on a focused form control they change its value.
     const f = await sendContent(tabId, frameId, 'focusInfo', {}, 5000, hops);
     if (f?.control)

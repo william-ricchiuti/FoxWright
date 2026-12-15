@@ -2,7 +2,7 @@
 // agents (and skills written for Chrome) work unchanged.
 /* global browser */
 import { state, publicStatus, cleanSummary, PAUSED_MSG, assertLive } from './state.js';
-import { groupTabs, ensureGroup, createAgentTab, requireTab, ensurePermission, ensureOriginPermission, ensureFramePermission, isFrameAllowed, frameOriginOf, isAllowed, originOf, ensureContent, sendContent, frameForRef, frameIdFromPrefix, frameOrigin, showActivity, checkAccessible, addToGroup, injectPageHooks, ensureFrameLevel, isReadingKeys, hostAccessRevoked, hostAccessError, levelOf } from './tabs.js';
+import { groupTabs, ensureGroup, createAgentTab, requireTab, ensurePermission, ensureOriginPermission, ensureFramePermission, isFrameAllowed, frameOriginOf, isAllowed, originOf, ensureContent, sendContent, frameForRef, frameIdFromPrefix, frameOrigin, showActivity, checkAccessible, noteContainer, addToGroup, injectPageHooks, ensureFrameLevel, isReadingKeys, hostAccessRevoked, hostAccessError, levelOf } from './tabs.js';
 import { askUser, cancelPairPrompts } from './prompt.js';
 import { netLog, docTypes } from './netlog.js';
 import { extractPdfText, PdfError } from './pdftext.js';
@@ -365,7 +365,7 @@ async function readCapped(r, maxBytes) {
  */
 async function confirmReadOnlyRequest(tab, url, what) {
   const o = originOf(url);
-  if (!o || levelOf(o) !== 'read')
+  if (!o || levelOf(o, tab.id) !== 'read')
     return;
   let place = '';
   try {
@@ -392,7 +392,7 @@ async function refetchTabDocument(tab, maxBytes) {
   if (u.protocol !== 'https:' && u.protocol !== 'http:')
     throw new Error(`Foxwright can only re-download http(s) documents, not ${u.protocol} ones.`);
   const o = originOf(tab.url);
-  if (!o || !isAllowed(o))
+  if (!o || !isAllowed(o, tab.id))
     throw new Error(`Foxwright is not allowed to access ${o || tab.url}.`);
   // Same rules as the JSON re-fetch: the background page only has the default cookie jar, so a
   // container or private tab would be read as a different identity; and a redirect could lead to
@@ -558,7 +558,7 @@ async function toCss(tab, coord) {
 async function stillOn(tab, what) {
   const now = await requireTab(tab.id);
   const was = originOf(tab.url), o = originOf(now.url);
-  if (o !== was || (o && !isAllowed(o)))
+  if (o !== was || (o && !isAllowed(o, tab.id)))
     throw new Error(`Tab ${tab.id} moved from ${was || tab.url} to ${o || 'another page'} before the ${what}, so Foxwright didn't ${what === 'screenshot' ? 'take it' : 'do it'}. Call the tool again (it asks the user if the new site isn't approved).`);
   return now;
 }
@@ -599,7 +599,7 @@ async function unapprovedFrameRects(tab) {
   const hidden = new Map(); // frameId -> origin (null: couldn't tell which site, so hidden too)
   for (const f of frames) {
     const o = await frameOriginOf(tab.id, f.frameId).catch(() => null);
-    if (!o || !isAllowed(o))
+    if (!o || !isAllowed(o, tab.id))
       hidden.set(f.frameId, o);
   }
   if (!hidden.size)
@@ -938,7 +938,7 @@ async function afterAction(tab, before, r) {
     try {
       const url = normalizeUrl(r.openUrl);
       assertLive(tab.id);
-      const before = levelOf(originOf(url));
+      const before = levelOf(originOf(url), tab.id);
       await ensureOriginPermission(url, undefined, 'read', tab.id);
       if (before === 'read')
         await confirmReadOnlyRequest(tab, url, 'open');
@@ -956,7 +956,7 @@ async function afterAction(tab, before, r) {
   if (now.url !== before.url || now.status === 'loading' || navigated) {
     const done = await waitForLoad(tab.id, 15000, t0);
     const o = originOf(done.url);
-    if (o && !isAllowed(o))
+    if (o && !isAllowed(o, tab.id))
       extra.push(`The page navigated to ${o}, a site the user hasn't approved yet; the next tool call on it will ask them.`);
     else
       extra.push(`The page navigated to ${done.url}${done.title ? ` ("${done.title}")` : ''}.`);
@@ -1207,8 +1207,9 @@ export const tools = {
     // A tab on a site the user hasn't approved (e.g. a sign-in popup the page opened) shows only
     // its site: the full address can carry tokens, and the title is whatever the page chose.
     const lines = tabs.map((t) => {
+      noteContainer(t);
       const o = originOf(t.url);
-      const what = o && !isAllowed(o) ? `${o} (site not approved yet: title and full address hidden)` : `${JSON.stringify(t.title || '')} ${t.url}`;
+      const what = o && !isAllowed(o, t.id) ? `${o} (site not approved yet: title and full address hidden)` : `${JSON.stringify(t.title || '')} ${t.url}`;
       return `- tabId ${t.id}: ${what}${t.active ? ' (active in its window)' : ''}`;
     });
     return text(`Foxwright tab group (${tabs.length} tab${tabs.length > 1 ? 's' : ''}):\n${lines.join('\n')}\n\nOnly tabs in this group can be used. The user can share an existing tab by dragging it into the orange "Foxwright" group.`);
@@ -1253,7 +1254,7 @@ export const tools = {
       // the user hasn't approved, step straight back out, ask, and only then go again.
       const landed = await waitForLoad(tab.id, 30000, navSince);
       const lo = originOf(landed.url);
-      if (lo && !isAllowed(lo) && landed.url !== tab.url) {
+      if (lo && !isAllowed(lo, tab.id) && landed.url !== tab.url) {
         const t1 = Date.now();
         await go(other);
         await waitForLoad(tab.id, 30000, t1);
@@ -1266,7 +1267,7 @@ export const tools = {
       // Ask before sending the user's cookies anywhere new (no tab title: it's the page being left,
       // not the site asked about). A site already approved for reading only asks for this page too;
       // one the person approves right now for this navigation doesn't ask twice.
-      const before = levelOf(originOf(url));
+      const before = levelOf(originOf(url), tab.id);
       await ensureOriginPermission(url, undefined, 'read', tab.id);
       if (before === 'read')
         await confirmReadOnlyRequest(tab, url, url.split('#')[0] === String(tab.url || '').split('#')[0] ? 'reload' : 'open');
@@ -1291,7 +1292,7 @@ export const tools = {
     const all = await groupTabs();
     const ctx = all.length > 1 ? `\nTabs in group: ${all.map(t => t.id).join(', ')}` : '';
     const o = originOf(done.url);
-    if (o && !isAllowed(o))
+    if (o && !isAllowed(o, tab.id))
       return text(`${prefix}Tab ${tab.id} ended up on ${o} (redirect or history), which the user hasn't approved yet. The next tool call on this tab will ask them.${ctx}`);
     // Firefox error pages ("Problem loading page", certificate warnings) keep the requested URL.
     if (o) {
@@ -1451,7 +1452,7 @@ export const tools = {
       const t = await requireTab(args.tabId);
       const viewerNote = e.message.replace(/ get_page_text can re-fetch it\./, '');
       const jo = originOf(t.url);
-      if (!/^https?:/i.test(t.url) || !jo || !isAllowed(jo))
+      if (!/^https?:/i.test(t.url) || !jo || !isAllowed(jo, t.id))
         throw new Error(`Tab ${t.id} now shows ${jo || 'another page'}, which the user hasn't approved, so Foxwright didn't fetch it. Call get_page_text again (it asks the user).`);
       // The background page's fetch uses the default cookie jar: for a tab in a container (or a
       // private window) it would read the JSON as a different identity. Don't.
@@ -1686,11 +1687,11 @@ export const tools = {
     list = list.filter((r) => {
       if (r.type === 'sub_frame') {
         const o = originOf(r.url);
-        return !!o && isAllowed(o);
+        return !!o && isAllowed(o, tab.id);
       }
       if (r.frameId) {
         const o = originOf(r.doc || '');
-        return !!o && isAllowed(o);
+        return !!o && isAllowed(o, tab.id);
       }
       return true;
     });
@@ -1832,7 +1833,7 @@ export const tools = {
     const origin = await pinnedOrigin(tab.id, frameId, checked);
     // Reading keys on a read-only site: the helper sends them one at a time and asks again before
     // each, because the page may move focus onto a form control part-way.
-    const readOnlyKeys = reading && !f.control && levelOf(origin) !== 'full';
+    const readOnlyKeys = reading && !f.control && levelOf(origin, tab.id) !== 'full';
     return { data: { frameId, target: f.target, editable: f.editable, waited: f.waited, origin, readOnlyKeys } };
   },
 
@@ -1994,7 +1995,7 @@ export const tools = {
       return { data: null };
     const [r] = await browser.scripting.executeScript({ target: { tabId: tab.id, frameIds: [args.frameId || 0] }, func: readClickProbe });
     const out = r?.result;
-    return { data: out && out.hit && isAllowed(out.origin) ? { hit: out.hit, under: out.under || [] } : null };
+    return { data: out && out.hit && isAllowed(out.origin, tab.id) ? { hit: out.hit, under: out.under || [] } : null };
   },
 
   /** file_upload step 1: the user approves the paths (shown with sizes) before the MCP server reads any file. */

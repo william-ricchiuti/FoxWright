@@ -189,6 +189,31 @@ await test('Stop: work approved before it may not act any more, also after Resum
   state.live.delete(9);
 });
 
+await test('containers: an approval given in a container counts only there; approvals and policy lists from before apply to normal tabs only', async () => {
+  const { state } = await import(path.join(root, 'src/background/state.js'));
+  const { levelOf, noteContainer } = await import(path.join(root, 'src/background/tabs.js'));
+  const saved = { mode: state.mode, allowed: state.allowed, readOnly: state.readOnly, sessionAllowed: state.sessionAllowed, managedAllowed: state.managedAllowed };
+  try {
+    state.mode = 'ask';
+    state.allowed = ['https://old.test', 'https://work.test#firefox-container-1']; // an existing approval, and one given in container 1
+    state.readOnly = [];
+    state.sessionAllowed = [];
+    state.managedAllowed = ['https://policy.test'];
+    noteContainer({ id: 501, cookieStoreId: 'firefox-default' });
+    noteContainer({ id: 502, cookieStoreId: 'firefox-container-1' });
+    noteContainer({ id: 503, cookieStoreId: 'firefox-container-2' });
+    expect(levelOf('https://old.test', 501) === 'full', 'an existing approval in a normal tab');
+    expect(levelOf('https://old.test', 502) === null, 'an existing approval leaked into a container');
+    expect(levelOf('https://policy.test', 503) === null && levelOf('https://policy.test', 501) === 'full', 'a policy list applies to normal tabs only');
+    expect(levelOf('https://work.test', 502) === 'full', 'the container approval in its container');
+    expect(levelOf('https://work.test', 503) === null && levelOf('https://work.test', 501) === null, 'the container approval leaked into another container or normal tabs');
+    // What an older Foxwright does with the stored value: compares origins, which never match it.
+    expect(!state.allowed.includes('https://work.test'), 'stored so that an older version would treat it as the whole site');
+  } finally {
+    Object.assign(state, saved);
+  }
+});
+
 await test('the helper keeps running when its log can\'t be written', async () => {
   const cli = path.join(root, 'host/dist/foxwright.mjs');
   expect(fs.existsSync(cli), 'Build first: npm run build');
