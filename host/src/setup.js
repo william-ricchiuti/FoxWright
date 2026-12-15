@@ -5,7 +5,8 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import net from 'node:net';
 import { fileURLToPath } from 'node:url';
-import { EXTENSION_IDS, HOST_NAME, foxwrightDir, nativeManifestDir, socketPath, logPath, browsersDir } from './paths.js';
+import { EXTENSION_IDS, HOST_NAME, foxwrightDir, nativeManifestDir, socketPath, logPath, browsersDir, browserSocketPath } from './paths.js';
+import { validEntry } from './browsers.js';
 import { doctorVersionFindings, compareVersions, SETUP_LATEST, OLD_CLIENT_USER_MSG } from './compat.js';
 
 const isWin = process.platform === 'win32';
@@ -519,14 +520,28 @@ async function identifyHelper(sock) {
   return !st.error && Number.isInteger(st.pid) ? { pid: st.pid, version: st.helper?.version || null, pre08: false } : null;
 }
 
-/** Sockets of the helpers registered in a Foxwright (or Zenko/Kitsune) folder, plus its shared socket. */
-function helperSockets(dir, name) {
+/**
+ * Sockets of the helpers registered in a Foxwright (or Zenko/Kitsune) folder, plus its shared socket.
+ * Only the socket a helper of each registered pid uses: a path written in a registry file is never
+ * connected to as is (it could point at another program's socket).
+ */
+export function helperSockets(dir, name) {
   const out = [];
   try {
-    for (const n of fs.readdirSync(path.join(dir, 'browsers')).filter(f => f.endsWith('.json'))) {
+    for (const n of fs.readdirSync(path.join(dir, 'browsers'))) {
+      const m = /^([1-9]\d{0,9})\.json$/.exec(n);
+      if (!m || Number(m[1]) <= 1)
+        continue;
+      const pid = m[1];
+      if (!isWin) {
+        out.push(path.join(dir, 'browsers', `${pid}.sock`));
+        continue;
+      }
+      // Windows: pipe names can't be derived from the folder alone; accept only the helper's own pattern.
       try {
         const e = JSON.parse(fs.readFileSync(path.join(dir, 'browsers', n), 'utf8'));
-        if (typeof e.socket === 'string')
+        const id = typeof e.socket === 'string' ? e.socket.slice(-(33 + pid.length), -(pid.length + 1)) : '';
+        if (/^[a-f0-9]{32}$/.test(id) && e.socket === `\\\\.\\pipe\\${name}-${id}-${pid}`)
           out.push(e.socket);
       } catch { /* unreadable entry */ }
     }
@@ -536,6 +551,26 @@ function helperSockets(dir, name) {
   return [...new Set(out)];
 }
 
+/** A pid setup may signal at all: never 0, 1, negative (process groups, every process) or setup itself. */
+export function signalablePid(pid) {
+  return Number.isInteger(pid) && pid > 1 && pid !== process.pid && pid !== process.ppid;
+}
+
+/**
+ * For a helper from before 0.8 (it answers without the key handshake, so its pid is only a claim):
+ * true if that process's command line runs that install's helper script. Not checked on Windows.
+ */
+function runsHelperScript(pid, dir, name) {
+  if (isWin)
+    return false;
+  try {
+    const cmd = execFileSync('ps', ['-p', String(pid), '-o', 'command='], { encoding: 'utf8', timeout: 5000, stdio: ['ignore', 'pipe', 'ignore'] });
+    return cmd.includes(path.join(dir, 'app', `${name}.mjs`)) && /\shost(\s|$)/.test(cmd);
+  } catch {
+    return false;
+  }
+}
+
 /**
  * The helpers a running Firefox started from an install that setup is replacing (another version
  * of Foxwright, or Zenko/Kitsune). Call before the old files are removed; stopHelpers() ends them
@@ -543,32 +578,43 @@ function helperSockets(dir, name) {
  * seconds (it retries from 2 s on), so the update takes effect without restarting Firefox.
  */
 async function findReplacedHelpers() {
-  const found = new Map(); // pid -> { pid, version, label }
+  const found = new Map(); // pid -> { pid, version, label, sock, pre08 }
   const dirs = [[foxwrightDir(), HOST_NAME, 'Foxwright'], ...oldInstallsPresent().map(o => [o.dir, o.name, o.label])];
   for (const [dir, name, label] of dirs) {
     for (const sock of helperSockets(dir, name)) {
       if (!isWin && !fs.existsSync(sock))
         continue;
       const id = await identifyHelper(sock).catch(() => null);
-      if (!id || id.pid === process.pid || found.has(id.pid))
+      if (!id || !signalablePid(id.pid) || found.has(id.pid))
         continue;
       if (name === HOST_NAME && id.version === VERSION)
         continue; // already this version: leave it running
-      found.set(id.pid, { ...id, label });
+      // A helper from before 0.8 answers without proving who it is: stop it only if that pid really
+      // runs this install's helper script. Otherwise leave it and say how to restart it.
+      const unsure = id.pre08 && !runsHelperScript(id.pid, dir, name);
+      found.set(id.pid, { ...id, label, sock, unsure });
     }
   }
   return [...found.values()];
 }
 
-function stopHelpers(list) {
-  const stopped = [];
+/** Stop the helpers found earlier, after asking each one again that it is still the same helper. */
+async function stopHelpers(list) {
+  const stopped = [], left = [];
   for (const h of list) {
+    if (h.unsure) {
+      left.push(h);
+      continue;
+    }
+    const now = await identifyHelper(h.sock).catch(() => null);
+    if (!now || now.pid !== h.pid || now.version !== h.version || !signalablePid(now.pid))
+      continue; // it changed or went away since: not ours to stop any more
     try {
       process.kill(h.pid, 'SIGTERM'); // the helper removes its sockets and exits
       stopped.push(h);
     } catch { /* gone already */ }
   }
-  return stopped;
+  return { stopped, left };
 }
 
 export async function setup(flags) {
@@ -742,9 +788,11 @@ export async function setup(flags) {
 
   // 5. A Firefox that is open still runs the helper this setup replaced: stop it, and the extension
   //    starts the new one (registered above) by itself.
-  const stopped = stopHelpers(replaced);
+  const { stopped, left } = await stopHelpers(replaced);
   for (const h of stopped)
     console.log(c.ok(`Stopped the ${h.label === 'Foxwright' ? '' : `${h.label} `}helper ${h.version || '(older version)'} that Firefox was running (pid ${h.pid}). The extension starts helper ${VERSION} by itself in a few seconds; no need to restart Firefox.`));
+  if (left.length)
+    console.log(c.warn(`An older ${left[0].label === 'Foxwright' ? 'Foxwright' : left[0].label} helper (${left[0].version || 'from before 0.8'}) is still running, and Foxwright couldn't confirm which program it is, so it was left alone. Restart Firefox to switch to helper ${VERSION}.`));
   if (migrated.found && !migrated.claudeCode && !migrated.claudeDesktop)
     console.log(c.warn(`If an AI client was set up for the old helper by hand, change its MCP settings to: ${displayCmd([command, ...args])}`));
   if (updating) {
@@ -1199,21 +1247,28 @@ export async function doctor({ share = false } = {}) {
   let stale = 0;
   let names = [];
   try {
-    names = fs.readdirSync(browsersDir()).filter(n => n.endsWith('.json'));
+    names = fs.readdirSync(browsersDir()).filter(n => /^[1-9]\d{0,9}\.json$/.test(n));
   } catch { /* none yet */ }
   for (const n of names) {
     const file = path.join(browsersDir(), n);
+    const pid = Number(n.slice(0, -5));
+    if (pid <= 1)
+      continue;
     let e = null;
     try {
       e = JSON.parse(fs.readFileSync(file, 'utf8'));
     } catch { /* unreadable: stale */ }
-    if (e && Number.isInteger(e.pid) && pidAlive(e.pid)) {
-      live.push(e);
+    if (pidAlive(pid)) {
+      // Only an entry as a helper of that pid writes it; anything else isn't asked or trusted.
+      const v = validEntry(e, pid, { anyBrowserId: true });
+      if (v)
+        live.push(v);
       continue;
     }
     if (share)
       continue; // Registry cleanup belongs to the interactive command.
-    for (const f of [file, !isWin && typeof e?.socket === 'string' && path.dirname(path.resolve(e.socket)) === path.resolve(browsersDir()) ? e.socket : null].filter(Boolean)) {
+    // Only this entry's own files: the socket a helper of this pid uses, whatever the file says.
+    for (const f of [file, !isWin ? browserSocketPath(pid) : null].filter(Boolean)) {
       try {
         fs.unlinkSync(f);
       } catch { /* ignore */ }

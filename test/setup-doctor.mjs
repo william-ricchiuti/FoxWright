@@ -22,6 +22,7 @@ if (!fs.existsSync(cli)) {
 const S = await import(path.join(root, 'host/src/setup.js'));
 const isMac = process.platform === 'darwin';
 const isLinux = process.platform === 'linux';
+const isWin = process.platform === 'win32';
 const strip = (s) => s.replace(/\x1b\[[0-9;]*m/g, '');
 
 const results = [];
@@ -401,6 +402,98 @@ await test('LibreWolf/Floorp in ~/.config use the Firefox registration; ~/.libre
   expect(!fs.existsSync(path.join(sb.home, '.librewolf/native-messaging-hosts')), `left: ${r.out}`);
   expect(fs.existsSync(path.join(sb.home, '.librewolf')), 'LibreWolf\'s own folder stays');
 }, { skip: !isLinux && 'Linux folders' });
+
+// ---------- which helper processes and registry files setup and the MCP server trust ----------
+const B = await import(path.join(root, 'host/src/browsers.js'));
+/** Run fn with FOXWRIGHT_HOME pointing into a fresh sandbox; returns the sandbox. */
+async function withHome(fn) {
+  const sb = sandbox();
+  const before = process.env.FOXWRIGHT_HOME;
+  process.env.FOXWRIGHT_HOME = path.join(sb.home, '.foxwright');
+  fs.mkdirSync(path.join(sb.home, '.foxwright/browsers'), { recursive: true });
+  try {
+    await fn(sb, path.join(sb.home, '.foxwright/browsers'));
+  } finally {
+    if (before === undefined)
+      delete process.env.FOXWRIGHT_HOME;
+    else
+      process.env.FOXWRIGHT_HOME = before;
+  }
+  return sb;
+}
+
+await test('setup never signals pid -1, 0, 1, a non-integer, or its own pid', () => {
+  for (const p of [-1, 0, 1, 1.5, '42', NaN, process.pid])
+    expect(!S.signalablePid(p), `signalablePid(${p}) should be false`);
+  expect(S.signalablePid(424242), 'an ordinary pid is fine');
+});
+
+await test('setup does not stop a program because an unauthenticated (pre-0.8) answer on the helper socket names its pid', async () => {
+  if (isWin)
+    return;
+  const sb = sandbox();
+  fs.mkdirSync(path.join(sb.home, '.foxwright'), { recursive: true });
+  const { spawn } = await import('node:child_process');
+  const victim = spawn('sleep', ['120'], { stdio: 'ignore' });
+  const sock = path.join(sb.home, '.foxwright/foxwright.sock');
+  // A "helper from before 0.8": says nothing until asked, then claims the victim's pid.
+  const fake = spawn(process.execPath, ['-e', `require('net').createServer(s => { s.setEncoding('utf8'); s.on('data', () => s.end(JSON.stringify({ type: 'status', id: 1, pid: ${victim.pid}, helper: { version: '0.7.1' } }) + '\\n')); }).listen(${JSON.stringify(sock)}); setTimeout(() => process.exit(0), 60000);`], { stdio: 'ignore' });
+  for (let i = 0; i < 50 && !fs.existsSync(sock); i++)
+    await new Promise(r => setTimeout(r, 100));
+  try {
+    const r = sb.run(['setup']);
+    // A killed child stays a zombie until Node reaps it, so wait for its exit event rather than kill(pid, 0).
+    await new Promise(r => setTimeout(r, 300));
+    const alive = victim.exitCode === null && victim.signalCode === null;
+    expect(alive, `setup killed pid ${victim.pid} (a sleep process) because an unauthenticated socket answer named it:\n${r.out}`);
+    expect(/couldn't confirm which program it is/.test(r.out), 'setup should say it left the old helper running:\n' + r.out);
+  } finally {
+    victim.kill();
+    fake.kill();
+  }
+});
+
+await test('registry cleanup never deletes a socket path written in a registry file (only <pid>.sock in the browsers folder)', async () => {
+  await withHome(async (sb, reg) => {
+    const victim = path.join(sb.home, 'precious.txt');
+    fs.writeFileSync(victim, 'keep me');
+    fs.writeFileSync(path.join(reg, '999997.json'), JSON.stringify({ pid: 999997, socket: victim, browserId: 'abcdefabcdef' }));
+    fs.writeFileSync(path.join(reg, '999997.sock'), '');
+    B.registeredBrowsers();
+    expect(fs.existsSync(victim), 'registeredBrowsers() deleted a file named in a registry entry');
+    expect(!fs.existsSync(path.join(reg, '999997.json')) && !fs.existsSync(path.join(reg, '999997.sock')), 'the dead helper\'s own entry and socket should be gone');
+    // doctor's cleanup too
+    fs.writeFileSync(path.join(reg, '999996.json'), JSON.stringify({ pid: 999996, socket: victim, browserId: 'abcdefabcdef' }));
+    sb.run(['doctor']);
+    expect(fs.existsSync(victim), 'doctor deleted a file named in a registry entry');
+  });
+});
+
+await test('registry entries that don\'t match their file name, pid, browser id or socket are ignored', async () => {
+  await withHome(async (sb, reg) => {
+    const me = process.pid; // alive
+    const good = { pid: me, socket: path.join(reg, `${me}.sock`), browserId: 'abcdefabcdef', name: 'Firefox', version: '0.8.3', started: 1 };
+    fs.writeFileSync(path.join(reg, `${me}.json`), JSON.stringify(good));
+    expect(B.registeredBrowsers().length === 1, 'a well-formed entry of a live pid should be listed');
+    const bad = [
+      ['other pid inside', { ...good, pid: 1 }],
+      ['socket elsewhere', { ...good, socket: path.join(sb.home, 'evil.sock') }],
+      ['browser id not from the extension', { ...good, browserId: 'x' }],
+    ];
+    for (const [what, e] of bad) {
+      fs.writeFileSync(path.join(reg, `${me}.json`), JSON.stringify(e));
+      expect(!B.registeredBrowsers().length, `entry with ${what} was trusted`);
+    }
+    fs.rmSync(path.join(reg, `${me}.json`));
+    fs.writeFileSync(path.join(reg, 'helper.json'), JSON.stringify({ ...good }));
+    fs.writeFileSync(path.join(reg, '1.json'), JSON.stringify({ ...good, pid: 1, socket: path.join(reg, '1.sock') }));
+    expect(!B.registeredBrowsers().length, 'entries not named <pid>.json (or pid 1) were trusted');
+    // setup only connects to the socket a helper of that pid would use
+    fs.writeFileSync(path.join(reg, '4242.json'), JSON.stringify({ ...good, pid: 4242, socket: '/tmp/someone-else.sock' }));
+    const socks = S.helperSockets(path.join(sb.home, '.foxwright'), 'foxwright');
+    expect(!socks.includes('/tmp/someone-else.sock') && socks.includes(path.join(reg, '4242.sock')), JSON.stringify(socks));
+  });
+});
 
 // ---------- with a real Firefox (Docker/Linux) ----------
 const live = process.env.FIREFOX && isLinux;
