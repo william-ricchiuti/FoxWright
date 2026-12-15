@@ -1,7 +1,7 @@
 // Tool implementations. Tool names and arguments mirror Claude in Chrome's so
 // agents (and skills written for Chrome) work unchanged.
 /* global browser */
-import { state, publicStatus, cleanSummary, PAUSED_MSG } from './state.js';
+import { state, publicStatus, cleanSummary, PAUSED_MSG, assertLive } from './state.js';
 import { groupTabs, ensureGroup, createAgentTab, requireTab, ensurePermission, ensureOriginPermission, ensureFramePermission, isFrameAllowed, frameOriginOf, isAllowed, originOf, ensureContent, sendContent, frameForRef, frameIdFromPrefix, frameOrigin, showActivity, checkAccessible, addToGroup, injectPageHooks, ensureFrameLevel, isReadingKeys, hostAccessRevoked, hostAccessError, levelOf } from './tabs.js';
 import { askUser, cancelPairPrompts } from './prompt.js';
 import { netLog, docTypes } from './netlog.js';
@@ -909,11 +909,9 @@ async function afterAction(tab, before, r) {
     // The URL comes from the page's link: same checks as navigate (http(s) only, approved site).
     try {
       const url = normalizeUrl(r.openUrl);
-      if (state.paused)
-        throw new Error('Foxwright was paused');
-      await ensureOriginPermission(url);
-      if (state.paused)
-        throw new Error('Foxwright was paused');
+      assertLive(tab.id);
+      await ensureOriginPermission(url, undefined, 'read', tab.id);
+      assertLive(tab.id);
       const nt = await createAgentTab(url, false);
       extra.push(`The link opens in a new tab: created tab ${nt.id} (${url}) in the Foxwright group.`);
     } catch (e) {
@@ -1117,10 +1115,12 @@ function conseqText(c) {
  * from the page, the summary from the agent: the window labels both as such.
  */
 async function confirmAction(tab, c, summary) {
-  const a = await askUser({ type: 'action', origin: c.origin, tabTitle: tab.title, element: { role: c.role, name: c.name, reason: c.reason }, summary: cleanSummary(summary) });
+  const a = await askUser({ type: 'action', origin: c.origin, tabTitle: tab.title, element: { role: c.role, name: c.name, reason: c.reason }, summary: cleanSummary(summary), tabId: tab.id });
   if (a === 'once') {
-    // The window can stay open for minutes: the user may have dragged the tab out of the group.
+    // The window can stay open for minutes: the user may have dragged the tab out of the group,
+    // or pressed Stop at the same moment as Allow.
     await requireTab(tab.id);
+    assertLive(tab.id);
     return;
   }
   if (a === 'timeout')
@@ -1190,6 +1190,7 @@ export const tools = {
 
   async tabs_close_mcp(args) {
     const tab = await requireTab(args.tabId);
+    assertLive(tab.id);
     await browser.tabs.remove(tab.id);
     await groupTabs();
     return text(`Closed tab ${tab.id}.`);
@@ -1209,7 +1210,10 @@ export const tools = {
     let navSince = Date.now();
     let requested = null;
     if (args.url === 'back' || args.url === 'forward') {
-      const go = dir => (dir === 'back' ? browser.tabs.goBack(tab.id) : browser.tabs.goForward(tab.id));
+      const go = (dir) => {
+        assertLive(tab.id);
+        return dir === 'back' ? browser.tabs.goBack(tab.id) : browser.tabs.goForward(tab.id);
+      };
       const other = args.url === 'back' ? 'forward' : 'back';
       await go(args.url);
       // An extension can't see where history leads before going there. If it leads to a site
@@ -1220,16 +1224,15 @@ export const tools = {
         const t1 = Date.now();
         await go(other);
         await waitForLoad(tab.id, 30000, t1);
-        await ensureOriginPermission(landed.url);
+        await ensureOriginPermission(landed.url, undefined, 'read', tab.id);
         navSince = Date.now();
         await go(args.url);
       }
     } else {
       const url = normalizeUrl(args.url);
-      await ensureOriginPermission(url); // ask before sending the user's cookies anywhere new (no tab title: it's the page being left, not the site asked about)
+      await ensureOriginPermission(url, undefined, 'read', tab.id); // ask before sending the user's cookies anywhere new (no tab title: it's the page being left, not the site asked about)
       await requireTab(tab.id); // the user may have dragged the tab out of the group while answering
-      if (state.paused)
-        throw new Error(PAUSED_MSG);
+      assertLive(tab.id);
       await browser.tabs.update(tab.id, { url });
       requested = url;
     }
@@ -1560,6 +1563,7 @@ export const tools = {
       // A script that never finishes (an endless loop) would otherwise hold this call, and every
       // later call on the tab, forever. Give up waiting after the timeout; the page keeps running it.
       const secs = Math.max(1, Math.min(60, Number(args.timeout) > 0 ? (Number(args.timeout) > 1000 ? Number(args.timeout) / 1000 : Number(args.timeout)) : 10));
+      assertLive(tab.id);
       const exec = browser.scripting.executeScript({ target: { tabId: tab.id, frameIds: [0] }, world: 'MAIN', func: runUserCode, args: [args.text, expectOrigin && /^https?:/.test(expectOrigin) ? expectOrigin : null] });
       const entry = { since: Date.now() };
       exec.catch(() => {}).finally(() => {
@@ -1622,8 +1626,10 @@ export const tools = {
   async handle_dialog(args) {
     // Answering OK to a confirm() acts on the page; choosing Cancel only reads.
     const tab = await tabForPageTool(args, args.accept ? 'full' : 'read');
-    await sendContent(tab.id, 0, 'dialogPolicy', { accept: !!args.accept, text: args.prompt_text });
-    return text(`The next JavaScript dialog in tab ${tab.id} will be answered ${args.accept ? `OK${args.prompt_text !== undefined ? ` with ${JSON.stringify(args.prompt_text)}` : ''}` : 'Cancel'}. Now perform the action that opens it.`);
+    const secs = Math.round(state.dialogPolicyMs / 1000);
+    await sendContent(tab.id, 0, 'dialogPolicy', { accept: !!args.accept, text: args.prompt_text, ms: state.dialogPolicyMs });
+    const kind = args.prompt_text !== undefined ? 'prompt() dialog' : 'confirm() or prompt() dialog';
+    return text(`The next ${kind} in tab ${tab.id} will be answered ${args.accept ? `OK${args.prompt_text !== undefined ? ` with ${JSON.stringify(args.prompt_text)}` : ''}` : 'Cancel'}, if it opens within ${secs} s on this page. Alerts don't use it up; Stop or leaving the page cancels it. Now perform the action that opens it.`);
   },
 
   async read_network_requests(args) {
@@ -1662,6 +1668,7 @@ export const tools = {
     const width = Math.round(args.width), height = Math.round(args.height);
     if (!(width > 100 && height > 100))
       throw new Error('width and height must each be more than 100 pixels.');
+    assertLive(tab.id);
     const w = await browser.windows.update(tab.windowId, { width, height, state: 'normal' });
     return text(`Resized window to ${w.width}x${w.height}.`);
   },
@@ -1681,7 +1688,7 @@ export const tools = {
       throw new Error('No files to upload.');
     const origin = (await frameOriginOf(tab.id, frameId)) || originOf(tab.url) || tab.url;
     const names = args.files.map(f => `${f.name} (${Math.round((f.base64.length * 3) / 4 / 1024)} KB)`);
-    const ok = state.confirmUploads ? await askUser({ type: 'upload', origin, tabTitle: tab.title, files: args.paths || names }) : 'once';
+    const ok = state.confirmUploads ? await askUser({ type: 'upload', origin, tabTitle: tab.title, files: args.paths || names, tabId: tab.id }) : 'once';
     if (ok !== 'once')
       throw new Error(uploadRefusal(ok));
     await requireTab(tab.id); // still in the group after the user answered
@@ -1953,12 +1960,13 @@ export const tools = {
     if (!Array.isArray(args.paths) || !args.paths.length)
       throw new Error('No files to upload.');
     const origin = (await frameOriginOf(tab.id, frameId)) || originOf(tab.url) || tab.url;
-    const ok = state.confirmUploads ? await askUser({ type: 'upload', origin, tabTitle: tab.title, files: args.paths }) : 'once';
+    const ok = state.confirmUploads ? await askUser({ type: 'upload', origin, tabTitle: tab.title, files: args.paths, tabId: tab.id }) : 'once';
     if (ok !== 'once')
       throw new Error(uploadRefusal(ok));
     await requireTab(tab.id); // still in the group after the user answered
+    assertLive(tab.id); // Stop pressed at the same moment as Allow
     const token = crypto.randomUUID();
-    approvedUploads.set(token, { tabId: tab.id, frameId, origin, ref: args.ref, x, y, count: args.paths.length, at: Date.now() });
+    approvedUploads.set(token, { tabId: tab.id, frameId, origin, ref: args.ref, x, y, count: args.paths.length, at: Date.now(), gen: state.pauseGen });
     return { data: { token } };
   },
 
@@ -1968,6 +1976,9 @@ export const tools = {
     approvedUploads.delete(args.token);
     if (!u || Date.now() - u.at > 120000 || u.tabId !== args.tabId)
       throw new Error('This upload\'s approval is missing or expired. Call file_upload again.');
+    // Approved before a Stop: Resume doesn't bring the approval back.
+    if (u.gen !== state.pauseGen)
+      throw new Error(PAUSED_MSG);
     if (!Array.isArray(args.files) || args.files.length !== u.count)
       throw new Error('The files don\'t match what the user approved. Call file_upload again.');
     const tab = await tabForPageTool({ tabId: u.tabId });
@@ -1980,6 +1991,11 @@ export const tools = {
 };
 
 const approvedUploads = new Map(); // token -> what the user approved in _upload_ask
+
+/** Stop: approvals given for work under way (uploads) are void, also after Resume. */
+export function clearApprovals() {
+  approvedUploads.clear();
+}
 
 /* Injected (isolated world) by _click_arm / _click_check; self-contained. Descriptions follow the
    content script's describe(): `<tag#id role=x> "label"`, without the values of password fields. */

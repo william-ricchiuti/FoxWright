@@ -7,6 +7,9 @@
 - Fields that hold a secret without being `type=password` are hidden from the agent like passwords: card numbers and security codes, one-time codes, PINs, fields named like `confirmPassword`, and fields a page masks with CSS.
 - Screenshots, zoom, GIF frames and `upload_image` showed a password in plain text after the page's "Show password" button (or the person) revealed it. Secret fields are now greyed out in images, in the page, in shadow roots and in embedded frames the agent may see. If Foxwright can't check an embedded frame it greys out the whole frame; if it can't check the page, or the fields keep moving, it returns an error instead of an image.
 - When Foxwright's own time limit for a call ran out, the call was dropped but Firefox wasn't told, so a permission window could still be answered and the action carried out later. Firefox is now told to cancel it, as when the AI client gives up. The helper also cancels any call nobody has answered after 5 minutes.
+- Pressing Stop now also voids what was approved just before it: an action whose permission or confirmation window was answered at the same moment, or an approved upload waiting to be sent, does not happen, even after Resume.
+- When the AI client gives up on one call, only the windows that call waits on close; another call's window (another tab) stays open. The page's own typing loop is told to stop too.
+- `handle_dialog`'s answer is used once, by a confirm() or prompt() (a prompt() only when it gives text to enter), within 60 seconds on the same page; an alert no longer uses it up, and Stop clears it.
 - Real (trusted) typing, key presses, scrolling and dragging stop at the next chunk when the AI client gives up on the call, instead of typing the rest. The result says how much was already sent.
 
 **Setup and helper**

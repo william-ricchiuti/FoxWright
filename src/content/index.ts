@@ -259,7 +259,8 @@ const handlers: Record<string, (args: any) => any> = {
   console: (a) => consoleDump(!!a.clear),
   dialogs: () => dialogsDump(),
   dialogPolicy: (a) => {
-    hooks().next = { accept: !!a.accept, text: typeof a.text === 'string' ? a.text : undefined };
+    const ms = typeof a.ms === 'number' && a.ms > 0 ? Math.min(a.ms, 600000) : 60000;
+    hooks().next = { accept: !!a.accept, text: typeof a.text === 'string' ? a.text : undefined, until: Date.now() + ms, prompt: typeof a.text === 'string' };
     return true;
   },
   activity: (a) => {
@@ -284,6 +285,10 @@ if (!g.__foxwrightContent) {
       return Promise.resolve({ ok: false, error: `This frame is now showing ${here || location.href}, not ${msg.expectOrigin} (it navigated). Call the tool again.` });
     if (msg.cmd === 'cancel') {
       input.setCancelled(true);
+      // Stop (or a call the AI client gave up on): an answer prepared for the next dialog is void too.
+      try {
+        hooks().next = null;
+      } catch { /* hooks not installed in this frame */ }
       return Promise.resolve({ ok: true, result: true });
     }
     input.setCancelled(false);

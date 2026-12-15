@@ -2,13 +2,14 @@
 /* global browser */
 import { VERSION, FULL, PAUSED_MSG, state, loadSettings, saveSettings, publicStatus, updateBadge, cleanSummary, noteAction, cleanName } from './state.js';
 import { connect, reconnectNow, onRequest, send, getDoctorReport } from './native.js';
-import { tools, adoptOpenedTab } from './tools.js';
+import { tools, adoptOpenedTab, clearApprovals } from './tools.js';
 import { groupTabs, isAllowed, originOf, injectPageHooks, noteAgentActivity, forgetSite, noteGroupChange } from './tabs.js';
 import { handlePromptMessage, denyAllPrompts, abandonPrompts } from './prompt.js';
 import { startNetLog } from './netlog.js';
 import { startUpdateGuard } from './update.js';
 import { loadLog, flushLog, logEvent, describeForLog, summaryForLog, resultOfError, logOrigin, readLog, clearLog, setLogEnabled, logEnabled } from './actionlog.js';
 
+const NOT_RUN_MSG = 'Cancelled: the AI client stopped waiting for this call before Foxwright ran it. Nothing was done.';
 const PUBLIC_TOOLS = new Set(['tabs_context_mcp', 'tabs_create_mcp', 'tabs_close_mcp', 'navigate', 'read_page', 'find', 'form_input', 'get_page_text', 'computer', 'javascript_tool', 'read_console_messages', 'read_network_requests', 'handle_dialog', 'resize_window', 'file_upload']);
 
 // Everything waits for settings to load, so an early message can't act on (or save) defaults.
@@ -48,12 +49,25 @@ onRequest(async (tool, args, ctl) => {
       // Nobody waits for this call any more: don't run it. (Once it runs it is left to finish,
       // except that a permission or confirmation window it waits on is closed as not answered.)
       if (ctl?.cancelled)
-        throw new Error(CANCELLED_MSG);
+        throw new Error(NOT_RUN_MSG);
+      const tabId = typeof args?.tabId === 'number' ? args.tabId : null;
       if (ctl) {
         const since = Date.now();
-        ctl.onCancel = () => abandonPrompts(since);
+        // Close the windows this call waits on (not other calls'), and stop the page's input loop.
+        ctl.onCancel = () => {
+          abandonPrompts(tabId, since);
+          if (tabId !== null)
+            browser.tabs.sendMessage(tabId, { foxwright: true, cmd: 'cancel' }).catch(() => {});
+        };
       }
-      return fn(args);
+      // What this request may still do is checked against the Stop count it started under.
+      const mine = { gen: state.pauseGen, ctl };
+      if (tabId !== null)
+        state.live.set(tabId, mine);
+      return Promise.resolve().then(() => fn(args)).finally(() => {
+        if (tabId !== null && state.live.get(tabId) === mine)
+          state.live.delete(tabId);
+      });
     });
   } catch (e) {
     if (logged)
@@ -125,7 +139,7 @@ function describeAction(tool, a = {}) {
   return '';
 }
 
-const CANCELLED_MSG = 'Cancelled: the AI client stopped waiting for this call before Foxwright ran it. Nothing was done.';
+
 
 const tabQueues = new Map(); // tabId -> promise of the last queued command
 // Read-only status probes don't need to wait behind a long action.
@@ -184,6 +198,8 @@ async function openProblemReport() {
 
 async function pauseAgent() {
   state.paused = true;
+  state.pauseGen++; // what was approved before this Stop stays stopped, even after Resume
+  clearApprovals();
   // Stop work already in progress, not just new commands: open permission windows are denied
   // and content scripts abandon typing/drag loops at their next step.
   denyAllPrompts();

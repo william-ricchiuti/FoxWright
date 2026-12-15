@@ -6,6 +6,22 @@ export const FULL = typeof __FOXWRIGHT_FULL__ !== 'undefined' ? __FOXWRIGHT_FULL
 export const VERSION = typeof __FOXWRIGHT_VERSION__ !== 'undefined' ? __FOXWRIGHT_VERSION__ : '0.0.0';
 
 export const PAUSED_MSG = 'Foxwright is paused: the user pressed Stop. Do not continue browser actions. Ask the user to click Resume in the Foxwright toolbar popup if they want you to carry on.';
+export const CANCELLED_MSG = 'Cancelled: the AI client stopped waiting for this call, so Foxwright did not carry on with it. Check the page (read_page or a screenshot) before calling it again.';
+
+/**
+ * Throw unless the request working in `tabId` may still act: Foxwright isn't paused, Stop wasn't
+ * pressed since the request started (a Resume doesn't bring back what was approved before the
+ * Stop), and the AI client hasn't given up on it. Called right before anything reaches the page.
+ */
+export function assertLive(tabId) {
+  if (state.paused)
+    throw new Error(PAUSED_MSG);
+  const r = state.live.get(tabId);
+  if (r && r.gen !== state.pauseGen)
+    throw new Error(PAUSED_MSG);
+  if (r?.ctl?.cancelled)
+    throw new Error(CANCELLED_MSG);
+}
 
 export const state = {
   // native connection
@@ -16,6 +32,13 @@ export const state = {
   bidi: false,
   // user controls
   paused: false,
+  // Counts Stops. Work that started (or was approved) before a Stop belongs to an older count and
+  // may not act any more, even after Resume (see assertLive).
+  pauseGen: 0,
+  // tabId -> { gen, ctl } of the request running in that tab (see index.js inTabQueue)
+  live: new Map(),
+  // How long "answer the next dialog" from handle_dialog stays valid (policy dialogPolicySec).
+  dialogPolicyMs: 60000,
   mode: 'ask', // 'ask' = ask per site, 'all' = allow all sites
   allowed: [], // origins allowed forever
   sessionAllowed: [], // origins allowed until Firefox restarts
@@ -102,7 +125,7 @@ export async function loadSettings() {
   // Administrators (and test profiles) can preset site access with an enterprise policy:
   // policies.json → "3rdparty": { "Extensions": { "<extension id>": { "mode": "all", "allowed": [...] } } }
   try {
-    const managed = await browser.storage.managed.get(['mode', 'allowed', 'promptTimeoutSec', 'confirmUploads', 'allowedReadOnly', 'confirmActions']);
+    const managed = await browser.storage.managed.get(['mode', 'allowed', 'promptTimeoutSec', 'confirmUploads', 'allowedReadOnly', 'confirmActions', 'dialogPolicySec']);
     if (managed.mode === 'all' || managed.mode === 'ask') {
       state.mode = managed.mode;
       state.managedMode = true;
@@ -111,6 +134,8 @@ export async function loadSettings() {
       state.confirmUploads = false;
     if (typeof managed.promptTimeoutSec === 'number' && managed.promptTimeoutSec > 0)
       state.promptTimeoutMs = Math.min(150, managed.promptTimeoutSec) * 1000; // stays under the MCP call timeout
+    if (typeof managed.dialogPolicySec === 'number' && managed.dialogPolicySec > 0)
+      state.dialogPolicyMs = Math.min(600, managed.dialogPolicySec) * 1000;
     if (Array.isArray(managed.allowed))
       state.managedAllowed = managed.allowed.filter(o => typeof o === 'string');
     if (Array.isArray(managed.allowedReadOnly))

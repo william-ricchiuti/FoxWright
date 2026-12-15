@@ -1,6 +1,6 @@
 // Agent tab group, per-site permission, and messaging with content scripts.
 /* global browser */
-import { state, saveSettings, pruneTimed } from './state.js';
+import { state, saveSettings, pruneTimed, assertLive } from './state.js';
 import { askSite } from './prompt.js';
 import { docTypes, bareUrl } from './netlog.js';
 
@@ -370,10 +370,10 @@ function notAllowedError(origin, answer) {
  * A site they approve as read-only while the agent is trying to act is refused straight away
  * (they just answered that question); a site that was already read-only asks once to upgrade.
  */
-async function askForOrigin(origin, type, tabTitle, need = 'read') {
+async function askForOrigin(origin, type, tabTitle, need = 'read', tabId) {
   const lv = levelOf(origin);
   if (!lv) {
-    const { answer, level } = await askSite({ type, origin, tabTitle, wants: need });
+    const { answer, level } = await askSite({ type, origin, tabTitle, wants: need, tabId });
     if (!['once', 'always', 'hour'].includes(answer))
       throw notAllowedError(origin, answer);
     grant(origin, answer, level);
@@ -383,13 +383,13 @@ async function askForOrigin(origin, type, tabTitle, need = 'read') {
     return;
   }
   if (need === 'full' && lv === 'read')
-    await upgradeOrigin(origin, tabTitle);
+    await upgradeOrigin(origin, tabTitle, tabId);
 }
 
-async function upgradeOrigin(origin, tabTitle) {
+async function upgradeOrigin(origin, tabTitle, tabId) {
   if (upgradeDenied.has(origin))
     throw readOnlyError(origin, true);
-  const { answer } = await askSite({ type: 'upgrade', origin, tabTitle });
+  const { answer } = await askSite({ type: 'upgrade', origin, tabTitle, tabId });
   if (['once', 'always', 'hour'].includes(answer)) {
     grant(origin, answer, 'full');
     await saveSettings();
@@ -412,13 +412,13 @@ export async function ensurePermission(tab, need = 'read') {
   const origin = originOf(tab.url);
   if (!origin)
     throw new Error(`Cannot access ${tab.url}.`);
-  await askForOrigin(origin, 'site', tab.title, need);
+  await askForOrigin(origin, 'site', tab.title, need, tab.id);
 }
 
-export async function ensureOriginPermission(url, tabTitle, need = 'read') {
+export async function ensureOriginPermission(url, tabTitle, need = 'read', tabId) {
   const origin = originOf(url);
   if (origin)
-    await askForOrigin(origin, 'site', tabTitle, need);
+    await askForOrigin(origin, 'site', tabTitle, need, tabId);
 }
 
 /** Origin of a frame's document; about:blank/srcdoc frames inherit from their parent. */
@@ -454,7 +454,7 @@ export async function ensureFramePermission(tab, frameId, need = 'read') {
   const o = await frameOriginOf(tab.id, frameId).catch(() => null);
   if (!o)
     throw unknownFrameError(tab.id, frameId);
-  await askForOrigin(o, 'frame', tab.title, need);
+  await askForOrigin(o, 'frame', tab.title, need, tab.id);
 }
 
 /** Make sure the site of a frame is approved at level `need`, asking to upgrade a read-only one. */
@@ -463,7 +463,7 @@ export async function ensureFrameLevel(tabId, frameId, need) {
   if (!o)
     throw unknownFrameError(tabId, frameId);
   const t = await browser.tabs.get(tabId).catch(() => ({}));
-  await askForOrigin(o, frameId === 0 ? 'site' : 'frame', t.title, need);
+  await askForOrigin(o, frameId === 0 ? 'site' : 'frame', t.title, need, tabId);
   return o;
 }
 
@@ -691,6 +691,7 @@ export async function ensureContent(tabId, frameId = 0) {
 }
 
 export async function sendContent(tabId, frameId, cmd, args = {}, timeoutMs = 30000, hops = 0) {
+  assertLive(tabId); // nothing reaches the page after Stop, or for a call the AI client gave up on
   const prefix = framePrefix(tabId, frameId);
   // Bind the command to the site that was approved: if the frame navigated to another
   // origin since the permission check, the content script refuses it.
@@ -713,6 +714,7 @@ export async function sendContent(tabId, frameId, cmd, args = {}, timeoutMs = 30
     else
       args = { ...args, readOnlyKeys: true }; // the page may move focus onto a control part-way: check before each key
   }
+  assertLive(tabId); // a permission window may have been open meanwhile
   const msg = { foxwright: true, cmd, args, prefix, expectOrigin };
   let r;
   try {
