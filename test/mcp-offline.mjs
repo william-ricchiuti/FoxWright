@@ -38,7 +38,8 @@ const expect = (c, m) => { if (!c) throw new Error(m); };
 
 /** The real helper, with a fake extension answering on its stdio. `answer(tool, args)` returns a result or throws. */
 async function startHelper({ full, answer }) {
-  const p = spawn(process.execPath, [CLI, 'host'], { env: { ...process.env, FOXWRIGHT_HOME: home }, stdio: ['pipe', 'pipe', 'inherit'] });
+  // FOXWRIGHT_CALL_TTL_MS: the helper's backstop for requests nobody answers (5 minutes normally).
+  const p = spawn(process.execPath, [CLI, 'host'], { env: { ...process.env, FOXWRIGHT_HOME: home, FOXWRIGHT_CALL_TTL_MS: '4000' }, stdio: ['pipe', 'pipe', 'inherit'] });
   const frames = []; // everything the extension received, raw
   const write = (obj) => {
     const body = Buffer.from(JSON.stringify(obj));
@@ -287,6 +288,45 @@ await test('an AI client that disconnects with a call outstanding: the extension
   const r = await call('find', { query: 'x', tabId: 1 });
   expect(!r.isError && /ok find/.test(r.text), r.text);
   expect(cancels(from).length === 1, 'cancels: ' + cancels(from));
+});
+
+await test('Foxwright\'s own time limit for a call: the extension is told to cancel it, once, and a late answer goes nowhere', async () => {
+  const release = gated();
+  process.env.FOXWRIGHT_HOME = home; // the key file the direct client reads
+  const { HelperClient } = await import(path.join(root, 'host/src/client.js'));
+  const hc = new HelperClient({ path: sock });
+  const from = helper.frames.length;
+  let err = null;
+  await hc.call('form_input', { ref: 'e1', value: 'a', tabId: 1 }, 600).catch((e) => { err = e; });
+  expect(err, 'the call was answered');
+  const id = got(from, 'form_input')[0]?.id;
+  expect(id, 'the call never reached the extension');
+  expect(await until(() => cancels(from).length === 1), 'no cancel reached the extension after the time limit');
+  expect(cancels(from)[0] === id, `cancel for ${cancels(from)[0]}, the request was ${id}`);
+  expect(/cancelled the call/.test(err.message), 'the agent should be told the call was cancelled: ' + err.message);
+  release(); // the extension answers late
+  await sleep(300);
+  const r = await hc.call('find', { query: 'x', tabId: 1 }, 5000);
+  expect(/ok find/.test(JSON.stringify(r)), 'the next call failed: ' + JSON.stringify(r));
+  expect(cancels(from).length === 1, 'more than one cancel: ' + cancels(from));
+  hc.close?.();
+});
+
+await test('a request nobody answers or cancels is cancelled by the helper after its time limit, and the client is told', async () => {
+  const release = gated();
+  const { openHelper } = await import('./helper-socket.mjs');
+  const raw = await openHelper(sock, home);
+  const from = helper.frames.length;
+  raw.send({ type: 'request', id: 77, tool: 'form_input', args: { ref: 'e1', value: 'a', tabId: 1 } });
+  expect(await until(() => got(from, 'form_input').length === 1), 'the request never reached the extension');
+  const gid = got(from, 'form_input')[0].id;
+  // This client never cancels; the helper's limit is 4 s in this test (5 minutes normally).
+  expect(await until(() => cancels(from).includes(gid), 9000), 'the helper never cancelled the abandoned request');
+  expect(await until(() => raw.messages.some(m => m.type === 'response' && m.id === 77 && /cancelled the call/.test(m.error || ''))), 'the client was not told: ' + JSON.stringify(raw.messages.slice(-3)));
+  release();
+  raw.destroy();
+  const r = await call('find', { query: 'x', tabId: 1 });
+  expect(!r.isError && /ok find/.test(r.text), r.text);
 });
 
 await client.close();

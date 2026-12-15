@@ -88,6 +88,35 @@ if (!x11.available()) {
   }, { area: '2-trusted' });
 }
 
+// The AI client gives up on a call (its own tool timeout) while real typing is under way.
+for (const [what, args, key, total] of [['type', { action: 'type', text: 'q'.repeat(3000) }, 'len', 3000], ['key repeat', { action: 'key', text: 'Tab', repeat: 100 }, 'tabs', 100]]) {
+  await test(`trusted ${what} cancelled by the AI client part-way: no more input is sent after the cancel`, async () => {
+    const { h, tabId } = await fresh();
+    try {
+      const since = Date.now();
+      await h.call('navigate', { tabId, url: `${A}/beacon-field.html?c-${key}${key === 'tabs' ? '-slow' : ''}` });
+      await h.call('computer', { tabId, action: 'left_click', ref: refOf((await h.call('find', { tabId, query: 'Field' })).text) });
+      const ac = new AbortController();
+      const done = h.client.callTool({ name: 'computer', arguments: { tabId, ...args } }, undefined, { signal: ac.signal }).then(() => 'answered', () => 'gave up');
+      const at = Number(await waitBeacon(key, v => Number(v) > 0, 10000, since));
+      ac.abort();
+      await done;
+      await sleep(400); // the chunk under way when the cancel arrived may still land
+      const soon = Number(await waitBeacon(key, () => false, 600, since));
+      await sleep(2500);
+      const final = Number(await waitBeacon(key, () => false, 600, since));
+      console.log(`      (cancelled at ${at}; ${soon} shortly after; final ${final} of ${total})`);
+      expect(final < total, `${what} went on to all ${total} after the AI client cancelled at ${at}`);
+      expect(final === soon, `input kept arriving after the cancel: ${soon} -> ${final}`);
+      // Foxwright still works afterwards.
+      const r = await h.call('read_page', { tabId });
+      expect(!r.isError, r.text);
+    } finally {
+      await h.stop();
+    }
+  }, { area: '2-trusted' });
+}
+
 await test('trusted click on a page button under the faded pill reaches the page (and does not pause Foxwright)', async () => {
   const { h, tabId } = await fresh();
   try {

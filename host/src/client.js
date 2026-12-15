@@ -211,9 +211,14 @@ export class HelperClient {
         fn(v);
       };
       const timer = setTimeout(() => {
+        if (!this.pending.has(id))
+          return;
         this.pending.delete(id);
         signal?.removeEventListener('abort', onAbort);
-        reject(new Error(`Firefox did not answer within ${Math.round(timeoutMs / 1000)}s. The action may still have happened: check the page (read_page or a screenshot) before retrying.`));
+        // Nobody waits for the answer any more: tell the extension, so it doesn't carry the call out
+        // later (it may be waiting on a permission window), exactly as when the AI client gives up.
+        this.write({ type: 'cancel', id });
+        reject(new Error(`Firefox did not answer within ${Math.round(timeoutMs / 1000)}s, so Foxwright cancelled the call. It may have partly happened already: check the page (read_page or a screenshot) before retrying.`));
       }, timeoutMs);
       this.pending.set(id, { resolve: settle(resolve), reject: settle(reject), timer });
       signal?.addEventListener('abort', onAbort, { once: true });

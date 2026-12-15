@@ -144,14 +144,30 @@ const helloAck = () => ({ type: 'hello-ack', error: serverError, version: VERSIO
  * ignores the message and carries on as before.
  */
 function cancelPending(gid) {
-  pending.delete(gid);
+  if (!pending.delete(gid))
+    return; // already answered or cancelled: one cancel per request
   writeToExtension({ type: 'cancel', id: gid });
 }
+
+// A backstop for requests nobody answers or cancels (an MCP server that hung, a lost cancel): the
+// longest call an MCP server waits for is 3 minutes, so after 5 the extension is told to cancel
+// it, the client gets an error, and the entry is dropped. A late answer then has nowhere to go.
+const CALL_TTL_MS = Math.max(1000, Number(process.env.FOXWRIGHT_CALL_TTL_MS) || 5 * 60 * 1000);
+setInterval(() => {
+  const now = Date.now();
+  for (const [gid, p] of pending) {
+    if (now - p.at < CALL_TTL_MS)
+      continue;
+    log(`request ${gid} (${String(p.tool).slice(0, 40)}) had no answer after ${Math.round(CALL_TTL_MS / 1000)} s: cancelled`);
+    cancelPending(gid);
+    sendClient(p.clientId, { type: 'response', id: p.id, error: `Firefox did not answer within ${Math.round(CALL_TTL_MS / 1000)} s, so Foxwright cancelled the call. It may have partly happened already: check the page before retrying.` });
+  }
+}, Math.min(30000, Math.ceil(CALL_TTL_MS / 3))).unref();
 
 function onClientMessage(clientId, msg) {
   if (msg.type === 'request') {
     const gid = nextId++;
-    pending.set(gid, { clientId, id: msg.id });
+    pending.set(gid, { clientId, id: msg.id, tool: msg.tool, at: Date.now() });
     writeToExtension({ type: 'request', id: gid, tool: msg.tool, args: msg.args || {} });
   } else if (msg.type === 'cancel') {
     // The AI client gave up on a request this connection made (msg.id is this client's own id,

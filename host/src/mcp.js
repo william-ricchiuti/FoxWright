@@ -394,6 +394,15 @@ async function trustedComputerInner(a, st) {
     approved.set(ctx, originOfUrl(url));
   };
   const VERB = { left_click: 'clicking', right_click: 'right-clicking', double_click: 'double-clicking', triple_click: 'triple-clicking', type: 'typing', key: 'pressing keys', scroll: 'scrolling', left_click_drag: 'dragging', hover: 'hovering' };
+  /** The call was cancelled while its input was being delivered: say how much went out. */
+  function cancelledPart() {
+    const total = progress.total, sent = progress.sent ?? 0;
+    const unit = a.action === 'type' ? 'characters' : 'key presses';
+    const done = total === undefined || !st.dispatched ? 'Nothing was sent.'
+      : sent === 0 ? `None of the ${total} ${unit} were sent.`
+      : `${sent} of ${total} ${unit} were already sent; the rest were not. Don't repeat the part that was sent.`;
+    return Object.assign(new Error(`Cancelled: the AI client stopped waiting for this call, so Foxwright stopped ${VERB[a.action] || a.action}. ${done} Check the page (read_page or a screenshot) before continuing.`), { fromHelper: true });
+  }
   function moved(now, was) {
     const done = progress.total === undefined ? ''
       : a.action === 'type' ? ` after ${progress.sent} of ${progress.total} characters` : ` after ${progress.sent} of ${progress.total} key presses`;
@@ -402,6 +411,9 @@ async function trustedComputerInner(a, st) {
   }
   const guard = async ({ afterEnter = false } = {}) => {
     checkStop();
+    // The AI client gave up on this call (or its time ran out) part-way through: send no more.
+    if (cancelled())
+      throw cancelledPart();
     const ctxs = [...approved.keys()];
     if (afterEnter)
       await bidi.navigatedSince(ctxs, mark);
