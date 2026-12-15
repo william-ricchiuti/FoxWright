@@ -163,6 +163,51 @@ await test('a "Show password" toggle (type flipped to text) does not reveal the 
   expect(!found.length, `after the page shows the password as text, the agent sees it: ${JSON.stringify(found)}\n${outs[0].text.split('\n').find(l => /Password/.test(l))}`);
 }, { area: '6' });
 
+// Values a field holds must never become its name: hidden matches in collapsed sections are named
+// without the outline, and that path used to fall back to the value (or a textarea's text).
+const NAME_SENTINELS = ['SENTINEL-HIDDEN-PW-81', 'SENTINEL-HIDDEN-TEXTAREA-82', 'SENTINEL-HIDDEN-PLAIN-83'];
+const SHOWN_SENTINELS = ['SENTINEL-NEWPW-84', 'SENTINEL-CONFIRM-85', 'SENTINEL-CARD-86', 'SENTINEL-CSC-87', 'SENTINEL-OTP-88', 'SENTINEL-PIN-89', 'SENTINEL-CSSMASK-90'];
+const found = (t, list) => list.filter(s => t.includes(s));
+
+await test('find does not leak hidden password or textarea values from a closed <details>', async () => {
+  await h.call('navigate', { tabId, url: `${A}/secrets-names.html?n1` });
+  const out = [];
+  for (const q of ['textbox', 'text field', 'password', 'Advanced settings input'])
+    out.push([`find ${q}`, (await h.call('find', { tabId, query: q })).text]);
+  for (const s of NAME_SENTINELS) {
+    const r = await h.call('find', { tabId, query: s });
+    // find echoes the query in its first line (the agent's own words); the matches must not contain it.
+    out.push([`find ${s}`, r.text.split('\n').slice(1).join('\n')]);
+  }
+  for (const [label, args] of [['read_page', {}], ['read_page interactive', { filter: 'interactive' }], ['read_page visible_only', { visible_only: true }]])
+    out.push([label, (await h.call('read_page', { tabId, ...args })).text]);
+  out.push(['get_page_text', (await h.call('get_page_text', { tabId })).text]);
+  // A plain field's value may show as its value in the outline (it isn't a secret), but none of
+  // these fields is visible, so no output may contain any of the three values.
+  const bad = out.filter(([, t]) => found(t, NAME_SENTINELS).length).map(([l, t]) => `${l}: ${t.slice(0, 300)}`);
+  expect(!bad.length, bad.join('\n'));
+}, { area: '6' });
+
+await test('fields that hold a secret without type=password stay masked (confirmPassword, card number, security code, one-time code, PIN, CSS-masked, shown password)', async () => {
+  await h.call('navigate', { tabId, url: `${A}/secrets-names.html?n2` });
+  const reveal = refOf((await h.call('find', { tabId, query: 'Show new password' })).text);
+  await h.call('computer', { tabId, action: 'left_click', ref: reveal });
+  const out = [];
+  for (const [label, args] of [['read_page', {}], ['read_page interactive', { filter: 'interactive' }], ['read_page visible_only', { visible_only: true }]])
+    out.push([label, (await h.call('read_page', { tabId, ...args })).text]);
+  for (const q of ['Card number', 'Security code', 'PIN', 'Access key', 'New password', 'confirm'])
+    out.push([`find ${q}`, (await h.call('find', { tabId, query: q })).text]);
+  out.push(['get_page_text', (await h.call('get_page_text', { tabId })).text]);
+  const pin = refOf((await h.call('find', { tabId, query: 'PIN' })).text);
+  out.push(['form_input', (await h.call('form_input', { tabId, ref: pin, value: '4321' })).text]);
+  out.push(['click card', (await h.call('computer', { tabId, action: 'left_click', ref: refOf((await h.call('find', { tabId, query: 'Card number' })).text) })).text]);
+  out.push(['key', (await h.call('computer', { tabId, action: 'key', text: 'End' })).text]);
+  const bad = out.filter(([, t]) => found(t, SHOWN_SENTINELS).length).map(([l, t]) => `${l}: ${found(t, SHOWN_SENTINELS)}\n        ${t.split('\n').filter(x => found(x, SHOWN_SENTINELS).length).join('\n        ').slice(0, 600)}`);
+  expect(!bad.length, bad.join('\n'));
+  // Ordinary fields are not masked.
+  expect(out[0][1].includes('ordinary-nick'), 'an ordinary field\'s value is hidden too: ' + out[0][1].slice(0, 600));
+}, { area: '6' });
+
 await test('submitting a login form that uses GET: the password does not show up in network/tab output', async () => {
   await h.call('navigate', { tabId, url: `${A}/secrets.html?s3` });
   const go = refOf((await h.call('find', { tabId, query: 'Sign in' })).text.split('\n').find(l => /button "Sign in"/.test(l)));

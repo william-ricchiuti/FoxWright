@@ -39,8 +39,11 @@ function nameOf(el: Element): string {
   try {
     n = getElementAccessibleNameText(el, false);
   } catch { /* fall back below */ }
-  if (!n && el instanceof HTMLInputElement)
+  // An input button's value is its caption; any other field's value is what the person typed.
+  if (!n && el instanceof HTMLInputElement && /^(submit|button|reset|image)$/.test(el.type))
     n = el.value;
+  if (!n && (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement || el instanceof HTMLSelectElement))
+    return '';
   return clean(n || el.textContent || '');
 }
 
