@@ -162,7 +162,11 @@ await test('the launcher starts the helper; with the stable link gone it falls b
   l = runLauncher(main);
   expect(l.code === 0 && /helper starting/.test(l.log), `code ${l.code}\n${l.err}\n${l.log}`);
   const r = main.run(['doctor']);
-  expect(new RegExp(`Launcher uses Node.js [\\d.]+ at ${process.execPath.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} \\(.*is gone\\)`).test(r.out), r.out);
+  // Doctor may name another path to this same Node binary (with /bin -> /usr/bin, a system Node at
+  // /usr/bin/node is also /bin/node): compare the file it names, not the spelling.
+  const m = /Launcher uses Node\.js [\d.]+ at (.+?) \(.*is gone\)/.exec(r.out);
+  expect(m, r.out);
+  expect(fs.realpathSync(m[1]) === fs.realpathSync(process.execPath), `doctor names ${m[1]}, which is not this Node (${process.execPath})\n${r.out}`);
 });
 
 await test('doctor: Firefox not running; stale registry entries of dead helpers are cleaned up', () => {
