@@ -201,11 +201,15 @@ await test('doctor warns about a Snap Firefox', () => {
 });
 
 await test('doctor prints the installed helper\'s version next to its own, and flags a difference', () => {
+  // An install from before the VERSION marker: doctor reads the version from the installed bundle.
   const app = path.join(main.home, '.foxwright/app/foxwright.mjs');
-  const real = fs.readFileSync(app);
-  fs.writeFileSync(app, 'console.log("0.6.9");\n');
+  const marker = path.join(main.home, '.foxwright/app/VERSION');
+  const real = fs.readFileSync(app), realMarker = fs.readFileSync(marker);
+  fs.rmSync(marker);
+  fs.writeFileSync(app, 'var VERSION = true ? "0.6.9" : "0.0.0";\n');
   const r = main.run(['doctor']);
   fs.writeFileSync(app, real);
+  fs.writeFileSync(marker, realMarker);
   expect(/Installed helper 0\.6\.9/.test(r.out) && /installed helper is 0\.6\.9; this command is the newer \d/.test(r.out) && /npx foxwright-firefox@latest setup/.test(r.out), r.out);
 });
 
@@ -282,8 +286,11 @@ await test('setup refuses to replace a newer installed helper, and changes nothi
   const sb = sandbox();
   expect(sb.run(['setup']).code === 0, 'setup');
   const app = path.join(sb.home, '.foxwright/app/foxwright.mjs');
-  const newer = 'console.log("99.0.0");\n'; // setup and doctor ask the installed file for its version
+  // Setup and doctor read the installed version from the VERSION marker, else from the bundle's text
+  // (they never run the installed file). A newer install, as a future setup writes it:
+  const newer = 'var VERSION = true ? "99.0.0" : "0.0.0";\n';
   fs.writeFileSync(app, newer);
+  fs.writeFileSync(path.join(sb.home, '.foxwright/app/VERSION'), '99.0.0\n');
   const launcher = fs.readFileSync(sb.launcher, 'utf8');
   fs.writeFileSync(sb.launcher, launcher + '# marker\n');
   const r = sb.run(['setup', '--claude-desktop']);
@@ -292,10 +299,11 @@ await test('setup refuses to replace a newer installed helper, and changes nothi
   expect(fs.readFileSync(app, 'utf8') === newer, 'the newer helper was replaced');
   expect(fs.readFileSync(sb.launcher, 'utf8') === launcher + '# marker\n', 'the launcher was rewritten');
   expect(!/Installed helper/.test(r.out), r.out);
-  // An older installed helper is replaced as before.
-  fs.writeFileSync(app, 'console.log("0.6.9");\n');
+  // An older installed helper (from before the VERSION marker) is replaced as before.
+  fs.rmSync(path.join(sb.home, '.foxwright/app/VERSION'));
+  fs.writeFileSync(app, 'var VERSION = true ? "0.6.9" : "0.0.0";\n');
   const up = sb.run(['setup']);
-  expect(up.code === 0 && fs.readFileSync(app, 'utf8') !== 'console.log("0.6.9");\n', up.out);
+  expect(up.code === 0 && !fs.readFileSync(app, 'utf8').includes('"0.6.9"'), up.out);
 });
 
 await test('Claude Desktop entry with a Node.js that is gone: doctor reports it, and any setup run repairs it', () => {
@@ -329,7 +337,9 @@ await test('Claude Desktop entry with a Node.js that is gone: doctor reports it,
   const now = read().mcpServers;
   expect(r.code === 0 && /Updated Foxwright's entry in Claude Desktop/.test(r.out), r.out);
   expect(now.foxwright.command === good.command && JSON.stringify(now.foxwright.args) === JSON.stringify(good.args) && now.foxwright.env.A === '1' && now.other, JSON.stringify(now));
-  expect(JSON.stringify(JSON.parse(fs.readFileSync(cfg + '.bak', 'utf8'))) === JSON.stringify(stale), 'no backup of the file as it was');
+  // The first change made .bak (the original); this one gets its own numbered backup.
+  expect(JSON.stringify(JSON.parse(fs.readFileSync(cfg + '.bak.2', 'utf8'))) === JSON.stringify(stale), 'no backup of the file as it was');
+  expect(JSON.parse(fs.readFileSync(cfg + '.bak', 'utf8')).mcpServers.other && !JSON.parse(fs.readFileSync(cfg + '.bak', 'utf8')).mcpServers.foxwright, 'the backup of the original was replaced');
   r = sb.run(['setup']);
   expect(!/Updated Foxwright's entry/.test(r.out), 'a second run changed it again:\n' + r.out);
   // An entry the user wrote by hand (it doesn't run the installed helper) is theirs: a plain setup leaves it.
@@ -405,6 +415,69 @@ await test('LibreWolf/Floorp in ~/.config use the Firefox registration; ~/.libre
   expect(!fs.existsSync(path.join(sb.home, '.librewolf/native-messaging-hosts')), `left: ${r.out}`);
   expect(fs.existsSync(path.join(sb.home, '.librewolf')), 'LibreWolf\'s own folder stays');
 }, { skip: !isLinux && 'Linux folders' });
+
+// ---------- setup's own files: no links followed, backups kept, one run at a time, nothing executed ----------
+await test('setup replaces a link planted at its launcher or helper instead of writing through it', () => {
+  if (isWin)
+    return;
+  const sb = sandbox();
+  expect(sb.run(['setup']).code === 0, 'setup');
+  const victim = path.join(sb.home, 'victim.txt');
+  fs.writeFileSync(victim, 'untouched');
+  for (const f of [sb.launcher, path.join(sb.home, '.foxwright/app/foxwright.mjs'), path.join(sb.nmDir, 'foxwright.json')]) {
+    fs.rmSync(f);
+    fs.symlinkSync(victim, f);
+  }
+  const r = sb.run(['setup']);
+  expect(r.code === 0, r.out);
+  expect(fs.readFileSync(victim, 'utf8') === 'untouched', 'setup wrote through a planted link: ' + fs.readFileSync(victim, 'utf8').slice(0, 80));
+  for (const f of [sb.launcher, path.join(sb.home, '.foxwright/app/foxwright.mjs'), path.join(sb.nmDir, 'foxwright.json')])
+    expect(fs.lstatSync(f).isFile(), `${f} is still a link`);
+  const l = runLauncher(sb);
+  expect(l.code === 0 && /helper starting/.test(l.log), `launcher doesn't start the helper: ${l.err}\n${l.log}`);
+});
+
+await test('setup keeps the first backup of a Claude Desktop config when it changes the file again later', () => {
+  const sb = sandbox();
+  const cfgDir = isMac ? path.join(sb.home, 'Library/Application Support/Claude') : path.join(sb.home, '.config/Claude');
+  const cfg = path.join(cfgDir, 'claude_desktop_config.json');
+  fs.mkdirSync(cfgDir, { recursive: true });
+  const original = JSON.stringify({ mcpServers: { other: { command: 'x' } } });
+  fs.writeFileSync(cfg, original);
+  expect(sb.run(['setup', '--claude-desktop']).code === 0, 'first setup');
+  // Later the person edits the file by hand (drops Foxwright), and setup runs again.
+  const edited = JSON.stringify({ mcpServers: { other: { command: 'y' } } });
+  fs.writeFileSync(cfg, edited);
+  expect(sb.run(['setup', '--claude-desktop']).code === 0, 'second setup');
+  expect(fs.readFileSync(cfg + '.bak', 'utf8') === original, 'the backup of the original was replaced');
+  expect(fs.readFileSync(cfg + '.bak.2', 'utf8') === edited, 'the second change should get its own backup (.bak.2)');
+  expect(JSON.parse(fs.readFileSync(cfg, 'utf8')).mcpServers.foxwright, 'Foxwright entry');
+});
+
+await test('a second setup while one is running stops with a clear message; a lock left by a crashed run is taken over', () => {
+  const sb = sandbox();
+  fs.mkdirSync(path.join(sb.home, '.foxwright'), { recursive: true });
+  const lock = path.join(sb.home, '.foxwright/setup.lock');
+  fs.writeFileSync(lock, JSON.stringify({ pid: process.pid, at: Date.now() })); // a live run
+  let r = sb.run(['setup']);
+  expect(r.code === 1 && /Another Foxwright setup is running/.test(r.out) && !fs.existsSync(path.join(sb.home, '.foxwright/app')), r.out);
+  fs.writeFileSync(lock, JSON.stringify({ pid: 999995, at: Date.now() })); // its process is gone
+  r = sb.run(['setup']);
+  expect(r.code === 0 && fs.existsSync(path.join(sb.home, '.foxwright/app/foxwright.mjs')), r.out);
+  expect(!fs.existsSync(lock), 'setup should remove its lock when it finishes');
+});
+
+await test('doctor and doctor --share never run the installed helper to learn its version', () => {
+  const sb = sandbox();
+  expect(sb.run(['setup']).code === 0, 'setup');
+  const marker = path.join(sb.home, 'executed.txt');
+  // A changed installed file that would leave a mark if anything ran it.
+  fs.writeFileSync(path.join(sb.home, '.foxwright/app/foxwright.mjs'), `import fs from 'node:fs'; fs.writeFileSync(${JSON.stringify(marker)}, 'ran'); console.log('9.9.9');\n`);
+  const a = sb.run(['doctor']);
+  const b = sb.run(['doctor', '--share']);
+  expect(!fs.existsSync(marker), `the installed helper was executed:\n${a.out}\n${b.out}`);
+  expect(/Installed helper \d+\.\d+\.\d+/.test(a.out) && !/9\.9\.9/.test(a.out + b.out), 'doctor should report the version setup recorded:\n' + a.out);
+});
 
 // ---------- which helper processes and registry files setup and the MCP server trust ----------
 const B = await import(path.join(root, 'host/src/browsers.js'));

@@ -10,6 +10,10 @@
 **Setup and helper**
 - `setup` stopped an older helper by the process id that helper reported over its socket. A helper from before 0.8 answers without proving who it is, so a program listening on that socket could get any of your processes stopped. Setup now never signals process 0, 1, a negative id or itself, stops a pre-0.8 helper only when that process really runs the old helper script (otherwise it leaves it and tells you to restart Firefox), and asks each helper again right before stopping it.
 - The list of connected browsers (`~/.foxwright/browsers`) is only trusted when an entry's file name, process id, browser id and socket all match what a helper of that process writes, and a browser counts as connected only if the helper that answers reports the same process and browser id. Cleaning up after a helper that has exited removes only that entry and its own socket, never a path written in the file.
+- `setup` writes its own files (helper, launcher, native-messaging manifests) to a new file and renames it into place, so a link planted where one of them goes is replaced, not written through, and a crash never leaves half a file. AI client settings files that are links (a dotfiles folder) keep working: the file they point to is updated.
+- A backup of Claude Desktop's settings is never replaced: the first change keeps `claude_desktop_config.json.bak`, later ones add `.bak.2`, `.bak.3`.
+- Two `setup` (or `uninstall`) runs at the same time no longer interleave: the second stops with a message. A lock left by a run that crashed is taken over.
+- `doctor`, the toolbar's "Report a problem" (`doctor --share`) and setup's downgrade check no longer run the installed helper to learn its version: setup records it in `~/.foxwright/app/VERSION` (for older installs it is read from the helper file).
 
 **Tests and CI**
 - CI now runs the browser-free suites (MCP server, helper socket auth and hostile clients, version compatibility, setup/doctor, activity-log privacy, PDF text) as a blocking step on Firefox latest, 152.0 and Node 20/24. `npm run test:offline` runs the same set; `npm run test:all` now really runs every suite that needs no internet.
