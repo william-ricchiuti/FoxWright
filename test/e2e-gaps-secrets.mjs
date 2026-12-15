@@ -208,6 +208,73 @@ await test('fields that hold a secret without type=password stay masked (confirm
   expect(out[0][1].includes('ordinary-nick'), 'an ordinary field\'s value is hidden too: ' + out[0][1].slice(0, 600));
 }, { area: '6' });
 
+// Screenshots: count each secret field's colour in the returned image (decoded in Firefox), with
+// an ordinary blue field as the control that must stay visible.
+const COLOURS = { 'shown password': [0, 255, 0], 'password shown before the agent came': [255, 0, 255], 'shadow-root password': [0, 255, 255], 'card number in an approved frame': [255, 255, 0], 'ordinary field (control)': [0, 0, 255] };
+async function colourCounts(ctx, image) {
+  const json = await d.evalIn(ctx, `(async () => {
+    const img = new Image();
+    img.src = 'data:${image.mimeType};base64,${image.data}';
+    await img.decode();
+    const c = document.createElement('canvas');
+    c.width = img.naturalWidth; c.height = img.naturalHeight;
+    const g = c.getContext('2d');
+    g.drawImage(img, 0, 0);
+    const px = g.getImageData(0, 0, c.width, c.height).data;
+    const want = ${JSON.stringify(COLOURS)};
+    const n = Object.fromEntries(Object.keys(want).map(k => [k, 0]));
+    for (let i = 0; i < px.length; i += 4)
+      for (const [k, [r, gg, b]] of Object.entries(want))
+        if (Math.abs(px[i] - r) < 60 && Math.abs(px[i + 1] - gg) < 60 && Math.abs(px[i + 2] - b) < 60) n[k]++;
+    return JSON.stringify(n);
+  })()`);
+  return JSON.parse(json);
+}
+const leakedColours = (n) => Object.entries(n).filter(([k, v]) => !k.includes('control') && v > 40).map(([k, v]) => `${k} (${v} pixels)`);
+
+await test('screenshot greys out shown passwords: top page, shown before the agent came, closed shadow root, card number in an approved frame', async () => {
+  await h.call('navigate', { tabId, url: `${A}/secrets-shot.html?s1` });
+  await h.call('computer', { tabId, action: 'left_click', ref: refOf((await h.call('find', { tabId, query: 'Show password' })).text) });
+  const shot = await h.call('computer', { tabId, action: 'screenshot' });
+  expect(!shot.isError && shot.images.length, shot.text);
+  const ctx = (await d.contexts()).find(x => x.url.includes('secrets-shot.html?s1')).context;
+  const n = await colourCounts(ctx, shot.images[0]);
+  expect(n['ordinary field (control)'] > 1000, `the ordinary field isn't visible in the screenshot, so the check proves nothing: ${JSON.stringify(n)}`);
+  const bad = leakedColours(n);
+  expect(!bad.length, `secret fields visible in the screenshot: ${bad.join(', ')}`);
+  expect(/greyed out/.test(shot.text), 'the result should say secret fields are greyed out: ' + shot.text);
+}, { area: '6' });
+
+await test('zoom greys out a shown password too', async () => {
+  await h.call('navigate', { tabId, url: `${A}/secrets-shot.html?s2` });
+  await h.call('computer', { tabId, action: 'left_click', ref: refOf((await h.call('find', { tabId, query: 'Show password' })).text) });
+  const z = await h.call('computer', { tabId, action: 'zoom', region: [0, 0, 500, 260] });
+  expect(!z.isError && z.images.length, z.text);
+  const ctx = (await d.contexts()).find(x => x.url.includes('secrets-shot.html?s2')).context;
+  const n = await colourCounts(ctx, z.images[0]);
+  expect(n['ordinary field (control)'] > 1000, `the ordinary field isn't in the zoomed image, so the check proves nothing: ${JSON.stringify(n)}`);
+  const bad = leakedColours(n).filter(x => /shown password|before the agent/.test(x));
+  expect(!bad.length, `secret fields visible in the zoomed image: ${bad.join(', ')}`);
+}, { area: '6' });
+
+await test('a shown password that is sliding (an animation) is greyed out wherever it was, or there is no screenshot', async () => {
+  await h.call('navigate', { tabId, url: `${A}/secrets-shot.html?slide` });
+  const ctx = (await d.contexts()).find(x => x.url.includes('secrets-shot.html?slide')).context;
+  let images = 0, refused = 0;
+  for (let i = 0; i < 6; i++) {
+    const shot = await h.call('computer', { tabId, action: 'screenshot' });
+    if (shot.isError) {
+      expect(/password fields/.test(shot.text), 'unexpected error: ' + shot.text);
+      refused++;
+      continue;
+    }
+    images++;
+    const n = await colourCounts(ctx, shot.images[0]);
+    expect(!n['shown password'] || n['shown password'] <= 40, `the sliding password is visible (${n['shown password']} pixels) in screenshot ${i + 1}`);
+  }
+  console.log(`      (${images} masked images, ${refused} refused)`);
+}, { area: '6' });
+
 await test('submitting a login form that uses GET: the password does not show up in network/tab output', async () => {
   await h.call('navigate', { tabId, url: `${A}/secrets.html?s3` });
   const go = refOf((await h.call('find', { tabId, query: 'Sign in' })).text.split('\n').find(l => /button "Sign in"/.test(l)));

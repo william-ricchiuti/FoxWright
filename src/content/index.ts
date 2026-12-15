@@ -5,7 +5,7 @@ import * as input from './input';
 import { pageText } from './text';
 import { waitCheck, uiAfter } from './wait';
 import { showActivity, hideActivity, dodgePill } from './overlay';
-import { watchSecrets } from './secrets';
+import { watchSecrets, isSecretInput } from './secrets';
 
 watchSecrets();
 import { AGENT_WINDOW_MS, type Hooks } from './hooks';
@@ -92,6 +92,29 @@ function frameRects(args: { frameIds: number[] }) {
           const r = el.getBoundingClientRect();
           out[id] = { x: r.left, y: r.top, w: r.width, h: r.height };
         }
+      }
+      const sr = (el as any).openOrClosedShadowRoot ?? el.shadowRoot;
+      if (sr)
+        walk(sr);
+    }
+  };
+  walk(document);
+  return out;
+}
+
+/**
+ * Password and other secret fields that hold a value, as rectangles in this frame's viewport (CSS
+ * px), including fields in open and closed shadow roots. Screenshots grey these out, so a password
+ * the page (or the person) switched to plain text never shows in an image.
+ */
+function secretRects() {
+  const out: { x: number, y: number, w: number, h: number }[] = [];
+  const walk = (root: Document | ShadowRoot) => {
+    for (const el of Array.from(root.querySelectorAll('*'))) {
+      if (el instanceof HTMLInputElement && el.value && isSecretInput(el)) {
+        const r = el.getBoundingClientRect();
+        if (r.width > 0 && r.height > 0)
+          out.push({ x: r.left, y: r.top, w: r.width, h: r.height });
       }
       const sr = (el as any).openOrClosedShadowRoot ?? el.shadowRoot;
       if (sr)
@@ -230,6 +253,7 @@ const handlers: Record<string, (args: any) => any> = {
   uiAfter: () => uiAfter(),
   frameOffset: (a) => frameOffset(a),
   frameRects: (a) => frameRects(a),
+  secretRects: () => secretRects(),
   dodgePill: (a) => dodgePill(a.x, a.y),
   pageText: (a) => pageText(a),
   console: (a) => consoleDump(!!a.clear),
