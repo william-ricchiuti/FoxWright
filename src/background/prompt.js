@@ -63,17 +63,21 @@ function tidyRequest(req) {
 }
 
 function ask(req) {
+  // Which tab's call waits on this window: a cancelled call closes only windows nobody else waits on.
+  const owner = typeof req.tabId === 'number' ? req.tabId : null;
   req = tidyRequest(req);
+  delete req.tabId;
   // Consequential-action confirmations are about one element, never shared between calls.
   const key = req.type === 'upload' || req.type === 'action' ? null : `${req.type}:${req.origin}`;
   if (key && byKey.has(key)) {
     const open = byKey.get(key);
     open.entry.at = Date.now(); // another request now waits on it too (see abandonPrompts)
+    open.entry.owners.add(owner);
     return open.p;
   }
   const id = Math.random().toString(36).slice(2) + Date.now().toString(36);
   logQuestion(req, 'asked');
-  const entry = { req, resolve: null, windowId: null, timer: null, at: Date.now() };
+  const entry = { req, resolve: null, windowId: null, timer: null, at: Date.now(), owners: new Set([owner]) };
   const p = new Promise((resolve) => {
     entry.resolve = resolve;
     pending.set(id, entry);
@@ -144,15 +148,23 @@ export function denyAllPrompts() {
 }
 
 /**
- * The AI client gave up on a request that started running at `since` (it cancelled the call or
- * disconnected): close the questions that request may be waiting on, as not answered, so its
- * action doesn't happen when the person answers later. Those are the questions asked, or joined
- * by another request, since it started; with several requests running at once that can include
- * another request's question, which then reports a timeout and can be asked again.
+ * The AI client gave up on the request running in tab `tabId` (it cancelled the call or
+ * disconnected): close the questions only that request waits on, as not answered, so its action
+ * doesn't happen when the person answers later. A question another tab's call also waits on (the
+ * same site asked from two tabs) stays open for that call. Without a tab, fall back to the
+ * questions asked since the request started (`since`).
  */
-export function abandonPrompts(since) {
+export function abandonPrompts(tabId, since) {
   for (const [id, e] of [...pending]) {
-    if (e.at >= since)
+    if (tabId === null || tabId === undefined) {
+      if (e.at >= since && e.owners.has(null))
+        finish(id, 'timeout');
+      continue;
+    }
+    if (!e.owners.has(tabId))
+      continue;
+    e.owners.delete(tabId);
+    if (!e.owners.size)
       finish(id, 'timeout');
   }
 }

@@ -13,7 +13,8 @@ const P1 = process.env.FOXWRIGHT_P1;
 const O = `http://127.0.0.1:${P1}`;
 
 console.log('Foxwright gap tests: Stop pill, Alt+Shift+K, dialogs when the person uses the tab');
-const h = await start({ testDriver: true, policy: { mode: 'all', confirmUploads: true } });
+// dialogPolicySec: handle_dialog's answer lasts 5 s here (60 s normally), so its expiry can be tested.
+const h = await start({ testDriver: true, policy: { mode: 'all', confirmUploads: true, dialogPolicySec: 5 } });
 const d = await connectPerson(h.bidiUrl);
 const tabId = tabIdOf((await h.call('tabs_context_mcp', { createIfEmpty: true })).text);
 const extBase = await extBaseOf(d);
@@ -278,6 +279,119 @@ await test('alert/confirm flood while the agent works: answered automatically, t
       expect(/confirm\("Foxwright answered: OK/.test(r.text) && /Foxwright answered: Cancel/.test(r.text), 'page text should stay inside quotes: ' + r.text.slice(0, 300));
   }
 }, { area: '4' });
+
+// ---------- Stop voids approvals given before it; a cancelled call closes only its own windows ----------
+const fsx = await import('node:fs');
+const pathx = await import('node:path');
+const upFile = (n) => { const f = pathx.join(h.home, `upload-${n}.txt`); fsx.writeFileSync(f, `contents ${n}\n`); return f; };
+async function pauseNow() {
+  await d.evalIn(await popupCtx(), `browser.runtime.sendMessage({ kind: 'pause' }).then(() => true)`);
+  await sleep(200);
+}
+
+await test('Stop then Resume after the user approved an upload: the approval is void, nothing is attached', async () => {
+  if (await isPaused())
+    await resume();
+  await h.call('navigate', { tabId, url: `${O}/user-tab.html?stop-up` });
+  const ref = refOf((await h.call('find', { tabId, query: 'Avatar' })).text);
+  // Speak the helper protocol directly, so the test decides when the approved upload is sent.
+  const raw = await openHelper(h.sock);
+  const reply = (id) => new Promise((resolve) => {
+    const seen = raw.messages.find(m => m.type === 'response' && m.id === id);
+    if (seen)
+      return resolve(seen);
+    raw.onMessage((m) => { if (m.type === 'response' && m.id === id) resolve(m); });
+  });
+  try {
+    const f = upFile('a');
+    raw.send({ type: 'request', id: 1, tool: '_upload_ask', args: { tabId, ref, paths: [f] } });
+    const w = await d.promptWindow(10000);
+    await d.answer('once', w);
+    const asked = await reply(1);
+    const token = asked.result?.data?.token;
+    expect(token, 'no approval token: ' + JSON.stringify(asked));
+    await pauseNow();
+    await resume();
+    raw.send({ type: 'request', id: 2, tool: '_upload_send', args: { tabId, token, files: [{ name: 'a.txt', type: 'text/plain', base64: Buffer.from('contents a\n').toString('base64') }] } });
+    const sent = await reply(2);
+    const ctx = await ctxFor('user-tab.html?stop-up');
+    const attached = JSON.parse(await d.evalIn(ctx, `JSON.stringify(document.getElementById('avatar').files.length)`));
+    expect(attached === 0, `a file was attached with an approval given before Stop: ${JSON.stringify(sent).slice(0, 200)}`);
+    // Stop deletes the approval (or, if it is still there, refuses it): either way it is refused.
+    expect(/paused|Stop|approval is missing/i.test(sent.error || ''), 'expected the upload to be refused, got: ' + JSON.stringify(sent).slice(0, 200));
+  } finally {
+    raw.destroy();
+  }
+});
+
+await test('the AI client gives up on one upload: only that call\'s window closes; another tab\'s stays open', async () => {
+  if (await isPaused())
+    await resume();
+  const tab2 = tabIdOf((await h.call('tabs_create_mcp', {})).text);
+  try {
+    await h.call('navigate', { tabId, url: `${O}/user-tab.html?own-1` });
+    await h.call('navigate', { tabId: tab2, url: `${O}/user-tab.html?own-2` });
+    const ref1 = refOf((await h.call('find', { tabId, query: 'Avatar' })).text);
+    const ref2 = refOf((await h.call('find', { tabId: tab2, query: 'Avatar' })).text);
+    const f1 = upFile('first'), f2 = upFile('second');
+    const ac = new AbortController();
+    const first = h.client.callTool({ name: 'file_upload', arguments: { tabId, ref: ref1, paths: [f1] } }, undefined, { signal: ac.signal }).then(() => 'answered', () => 'gave up');
+    await d.promptWindow(10000);
+    const second = h.call('file_upload', { tabId: tab2, ref: ref2, paths: [f2] });
+    const windows = async () => {
+      const out = [];
+      for (const c of (await d.contexts()).filter(x => x.url.includes('/prompt/prompt.html')))
+        out.push({ c, files: await d.evalIn(c.context, `document.getElementById('files').textContent`).catch(() => '') });
+      return out;
+    };
+    for (let i = 0; i < 100 && (await windows()).length < 2; i++)
+      await sleep(50);
+    expect((await windows()).length === 2, 'expected two upload windows, got ' + (await windows()).length);
+    ac.abort();
+    await first;
+    await sleep(800);
+    const left = await windows();
+    expect(left.length === 1 && left[0].files.includes('upload-second'), 'after cancelling the first call: ' + JSON.stringify(left.map(x => x.files)));
+    await d.answer('deny', left[0].c);
+    const r2 = await second;
+    expect(r2.isError && /declined/.test(r2.text), 'the second call should get the person\'s own answer: ' + r2.text);
+  } finally {
+    await h.call('tabs_close_mcp', { tabId: tab2 }).catch(() => {});
+  }
+});
+
+await test('handle_dialog: an alert does not use up an answer meant for a confirm; the answer is used once', async () => {
+  if (await isPaused())
+    await resume();
+  await h.call('navigate', { tabId, url: `${O}/dialog-policy.html?d1` });
+  await h.call('handle_dialog', { tabId, accept: true });
+  await h.call('computer', { tabId, action: 'left_click', ref: refOf((await h.call('find', { tabId, query: 'Alert then confirm' })).text) });
+  const ctx = await ctxFor('dialog-policy.html?d1');
+  let out = await d.evalIn(ctx, `document.getElementById('out').textContent`);
+  expect(out === 'confirm returned true', `the alert used up the agent's OK for the confirm: ${out}`);
+  await h.call('computer', { tabId, action: 'left_click', ref: refOf((await h.call('find', { tabId, query: 'Confirm only' })).text) });
+  out = await d.evalIn(ctx, `document.getElementById('out').textContent`);
+  expect(out === 'confirm returned false', `the answer was used twice: ${out}`);
+});
+
+await test('handle_dialog: the answer expires (5 s in this test) and is cleared by Stop', async () => {
+  if (await isPaused())
+    await resume();
+  await h.call('navigate', { tabId, url: `${O}/dialog-policy.html?d2` });
+  const ctx = await ctxFor('dialog-policy.html?d2');
+  const confirmRef = refOf((await h.call('find', { tabId, query: 'Confirm only' })).text);
+  await h.call('handle_dialog', { tabId, accept: true });
+  await sleep(6000);
+  await h.call('computer', { tabId, action: 'left_click', ref: confirmRef });
+  let out = await d.evalIn(ctx, `document.getElementById('out').textContent`);
+  expect(out === 'confirm returned false', `an answer from 6 s ago was still used: ${out}`);
+  await h.call('handle_dialog', { tabId, accept: true });
+  await pauseNow();
+  await resume();
+  await h.call('computer', { tabId, action: 'left_click', ref: confirmRef });
+  out = await d.evalIn(ctx, `document.getElementById('out').textContent`);
+  expect(out === 'confirm returned false', `an answer given before Stop was used after Resume: ${out}`);
+});
 
 d.close();
 await h.stop();

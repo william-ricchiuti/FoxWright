@@ -1,0 +1,7 @@
+<!doctype html><html><head><meta charset="utf-8"><title>Dialog answers</title></head><body style="font-family:sans-serif">
+<h1>Dialog answers</h1>
+<button id="ac" onclick="alert('first an alert'); document.getElementById('out').textContent = 'confirm returned ' + confirm('then a confirm')">Alert then confirm</button>
+<button id="c" onclick="document.getElementById('out').textContent = 'confirm returned ' + confirm('Delete it?')">Confirm only</button>
+<button id="cp" onclick="const a = confirm('confirm first'); const b = prompt('then a prompt', 'def'); document.getElementById('out').textContent = 'confirm ' + a + ' prompt ' + b">Confirm then prompt</button>
+<p id="out">nothing yet</p>
+</body></html>

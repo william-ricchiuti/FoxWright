@@ -21,7 +21,9 @@ declare const XPCNativeWrapper: { unwrap<T>(x: T): T };
 export interface Hooks {
   console: { level: string; text: string; time: number }[];
   dialogs: { type: string; message: string; answer: string; time: number }[];
-  next: { accept: boolean; text?: string } | null;
+  // handle_dialog's answer for the next confirm/prompt: one use, until `until` (ms since epoch);
+  // `prompt` = only a prompt() may use it (it carries the text to enter).
+  next: { accept: boolean; text?: string; until: number; prompt: boolean } | null;
   agentUntil: number;
   /** Installed before the page's scripts ran (so nothing was missed). */
   early: boolean;
@@ -115,8 +117,16 @@ export const AGENT_WINDOW_MS = 8000;
     if (hooks.dialogs.length > 50)
       hooks.dialogs.shift();
   };
-  const take = () => {
+  // The agent's answer is for one confirm() or prompt() (a prompt() only, if it gave text), and only
+  // for a short while; an alert() never uses it up.
+  const take = (type: 'confirm' | 'prompt') => {
     const n = hooks.next;
+    if (!n || Date.now() > n.until) {
+      hooks.next = null;
+      return null;
+    }
+    if (type === 'confirm' && n.prompt)
+      return null;
     hooks.next = null;
     return n;
   };
@@ -125,13 +135,12 @@ export const AGENT_WINDOW_MS = 8000;
     exportFunction(function alert(message?: any) {
       if (!agentActive())
         return origAlert.call(pw, message);
-      take();
       record('alert', message, 'dismissed');
     }, pw, { defineAs: 'alert' });
     exportFunction(function confirm(message?: any) {
       if (!agentActive())
         return origConfirm.call(pw, message);
-      const n = take();
+      const n = take('confirm');
       const ok = !!n?.accept;
       record('confirm', message, ok ? 'OK' : 'Cancel');
       return ok;
@@ -139,7 +148,7 @@ export const AGENT_WINDOW_MS = 8000;
     exportFunction(function prompt(message?: any, def?: any) {
       if (!agentActive())
         return origPrompt.call(pw, message, def);
-      const n = take();
+      const n = take('prompt');
       const value = n?.accept ? (n.text ?? (def == null ? '' : String(def))) : null;
       record('prompt', message, value === null ? 'Cancel' : `OK with ${JSON.stringify(value)}`);
       return value;

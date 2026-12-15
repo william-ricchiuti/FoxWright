@@ -177,7 +177,7 @@ Without it, Foxwright works on most sites. The things that need real input are l
   - **Alt+Shift+K**
   - the in-page *Stop* pill
 
-  Stopping interrupts work already in progress: open permission windows are denied, typing and drags stop at the next keystroke or step, and the agent is told you stopped it.
+  Stopping interrupts work already in progress: open permission windows are denied, typing and drags stop at the next keystroke or step, and the agent is told you stopped it. What was approved before you pressed Stop (an action you allowed at the same moment, an upload waiting to be sent, an answer prepared for the next dialog) stays void after Resume.
 
   While the agent is working, the tab group title changes to **Foxwright ● working** and the page gets an orange glow. The in-page pill and glow are only a convenience, because a hostile page could hide or imitate them. The toolbar and the keyboard shortcut are the controls the page can't touch.
 - **See what the agent is doing.** The in-page pill shows the agent's description of its latest action ("Foxwright: Sends the reply to pat@example.com"), and the toolbar popup lists its recent actions: in quotes when they're the agent's own words, otherwise Foxwright's plain description ("Opened example.com", "Typed 12 characters"). The agent's words are a convenience, not a guarantee: a manipulated agent could describe an action wrongly.
@@ -204,7 +204,7 @@ Foxwright's tools are compatible with Claude in Chrome's: same names, same argum
 | `file_upload` | Attach local files to a file input or drop zone. You confirm each upload. |
 | `upload_image` | Attach a screenshot the agent just took (each screenshot result has an ID) to a file input or drop zone, e.g. for a bug report. You confirm each upload. |
 | `list_connected_browsers` / `select_browser` / `switch_browser` | Work with several Firefox profiles at once (say, "Work" and "Personal"): list them, pick one by its ID, or let you pick by clicking Connect in a window that appears in each. Name each browser in its Foxwright toolbar popup. |
-| `handle_dialog` | Choose how the next JavaScript `confirm()`/`prompt()` is answered. While the agent is working in a tab (and for a few seconds after), dialogs don't block the page: alerts are dismissed, confirms/prompts are cancelled, and the tool result reports what the page asked. When you use the tab yourself, the page's dialogs appear normally. |
+| `handle_dialog` | Choose how the next JavaScript `confirm()`/`prompt()` is answered (once, within 60 seconds, on the same page; alerts don't use it up; Stop clears it). While the agent is working in a tab (and for a few seconds after), dialogs don't block the page: alerts are dismissed, confirms/prompts are cancelled, and the tool result reports what the page asked. When you use the tab yourself, the page's dialogs appear normally. |
 | `read_console_messages` / `read_network_requests` | Console output and HTTP requests of an agent tab. |
 | `resize_window` | Resize the browser window. |
 | `javascript_tool` | Run JS in the page. **Full build only** (see below). |

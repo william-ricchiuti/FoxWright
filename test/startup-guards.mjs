@@ -130,13 +130,63 @@ await test('a question the AI client no longer waits for is closed unanswered; a
   await sleep(5);
   const waiting = askSite({ type: 'site', origin: 'https://cancelled.test' });
   await sleep(20); // the windows have opened
-  abandonPrompts(since);
+  abandonPrompts(null, since); // a call without a tab: the questions asked since it started
   const got = await Promise.race([waiting, sleep(500).then(() => 'still open')]);
   expect(got?.answer === 'timeout', `the cancelled call's question: ${JSON.stringify(got)}`);
   expect(removed.length === 1, `windows closed: ${JSON.stringify(removed)}`);
   expect(await Promise.race([older, sleep(50).then(() => 'still open')]) === 'still open', 'a question asked before the cancelled call was closed too');
-  abandonPrompts(0); // tidy up: close the other one, so no timer keeps this test alive
+  abandonPrompts(null, 0); // tidy up: close the other one, so no timer keeps this test alive
   await older;
+});
+
+await test('a cancelled call closes only the questions its own tab waits on; one another tab also waits on stays open', async () => {
+  const removed = [];
+  let nextWin = 200;
+  Object.assign(globalThis.browser.windows, {
+    create: async () => ({ id: nextWin++ }),
+    remove: async (id) => { removed.push(id); },
+  });
+  const { askSite, abandonPrompts } = await import(path.join(root, 'src/background/prompt.js'));
+  const mine = askSite({ type: 'site', origin: 'https://mine.test', tabId: 1 });
+  await sleep(10);
+  const other = askSite({ type: 'site', origin: 'https://other.test', tabId: 2 }); // asked after the cancelled call started
+  const sharedA = askSite({ type: 'site', origin: 'https://shared.test', tabId: 3 });
+  const sharedB = askSite({ type: 'site', origin: 'https://shared.test', tabId: 4 }); // same question: one window
+  await sleep(20);
+  abandonPrompts(1, 0);
+  abandonPrompts(3, 0);
+  const still = (p) => Promise.race([p, sleep(80).then(() => 'still open')]);
+  expect((await still(mine))?.answer === 'timeout', 'the cancelled call\'s own question stayed open');
+  expect(await still(other) === 'still open', 'another tab\'s question was closed by this cancel');
+  expect(await still(sharedB) === 'still open', 'a question another call still waits on was closed');
+  abandonPrompts(4, 0);
+  expect((await still(sharedA))?.answer === 'timeout', 'the shared question stayed open after both calls gave up');
+  abandonPrompts(2, 0);
+  await other;
+});
+
+await test('Stop: work approved before it may not act any more, also after Resume; a call the AI client gave up on neither', async () => {
+  const { state, assertLive, PAUSED_MSG, CANCELLED_MSG } = await import(path.join(root, 'src/background/state.js'));
+  state.paused = false;
+  const ctl = { cancelled: false };
+  state.live.set(9, { gen: state.pauseGen, ctl });
+  assertLive(9); // running, not stopped
+  state.paused = true; // Stop
+  let err = null;
+  try { assertLive(9); } catch (e) { err = e; }
+  expect(err?.message === PAUSED_MSG, 'acting while paused: ' + err?.message);
+  state.pauseGen++; // what pauseAgent() does with it
+  state.paused = false; // Resume
+  err = null;
+  try { assertLive(9); } catch (e) { err = e; }
+  expect(err?.message === PAUSED_MSG, 'a call approved before Stop acts again after Resume: ' + err?.message);
+  state.live.set(9, { gen: state.pauseGen, ctl }); // a new call after Resume
+  assertLive(9);
+  ctl.cancelled = true;
+  err = null;
+  try { assertLive(9); } catch (e) { err = e; }
+  expect(err?.message === CANCELLED_MSG, 'a call the AI client gave up on still acts: ' + err?.message);
+  state.live.delete(9);
 });
 
 await test('the helper keeps running when its log can\'t be written', async () => {
