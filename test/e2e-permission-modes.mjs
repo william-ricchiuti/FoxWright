@@ -112,6 +112,35 @@ await test('read-only site: reading works (read_page, find, get_page_text, scree
   expect(/Clicks: 0/.test(p) && !logOf(p).trim(), 'reading must not have clicked anything:\n' + p.slice(-400));
 });
 
+// D9: on a read-only site, loading another page (or the same one again, or history, or a fresh
+// download of a document) sends a request with the person's cookies: it asks each time.
+const hitsFor = (needle) => xs.hits.filter(x => (x.path + x.query).includes(needle)).length;
+await test('read-only site: opening another page on it asks first; Deny sends no request, Allow once opens it', async () => {
+  const den = await withWindow(h.call('navigate', { tabId, url: `${A}/page2.html?ro-signout=1` }), 'deny');
+  expect(den.info.origin === A && /reading only/.test(JSON.stringify(den.info)), 'window: ' + JSON.stringify(den.info));
+  expect(!/ro-signout/.test(JSON.stringify(den.info)), 'the window shows the query, which can carry tokens: ' + JSON.stringify(den.info));
+  expect(den.r.isError && /reading only/.test(den.r.text), den.r.text);
+  expect(hitsFor('ro-signout') === 0, 'the page was requested although the person said no');
+  const ok = await withWindow(h.call('navigate', { tabId, url: `${A}/page2.html?ro-signout=2` }), 'once');
+  expect(!ok.r.isError && hitsFor('ro-signout=2') === 1, ok.r.text);
+});
+
+await test('read-only site: going back in history asks first; Deny stays on the page', async () => {
+  const { r } = await withWindow(h.call('navigate', { tabId, url: 'back' }), 'deny');
+  expect(r.isError && /reading only/.test(r.text), r.text);
+  const now = await h.call('tabs_context_mcp', {});
+  expect(/ro-signout=2/.test(now.text), 'the tab went back anyway: ' + now.text.slice(0, 300));
+});
+
+await test('read-only site: get_page_text downloading a JSON document again asks first; Deny sends no request', async () => {
+  await withWindow(h.call('navigate', { tabId, url: `${A}/data.json?ro-json` }), 'once');
+  const before = hitsFor('data.json?ro-json');
+  const { r } = await withWindow(h.call('get_page_text', { tabId }), 'deny');
+  expect(r.isError && /reading only/.test(r.text), r.text);
+  expect(hitsFor('data.json?ro-json') === before, 'the document was downloaded again although the person said no');
+  await withWindow(h.call('navigate', { tabId, url: `${A}/consequence.html` }), 'once');
+});
+
 await test('read-only site: acting asks once to upgrade; Deny leaves the page untouched, later actions fail at once', async () => {
   const ref = await refFor('Show details');
   const { info, r } = await withWindow(h.call('computer', { tabId, action: 'left_click', ref }), 'deny');
@@ -189,8 +218,9 @@ await test('read-only "Always allow": accepting the upgrade lets the click throu
   expect(!again.isError, again.text);
 });
 
-await test('policy "allowedReadOnly": readable without a window, acting asks to upgrade', async () => {
-  const nav = await noWindow(h.call('navigate', { tabId, url: `${LRO}/basic.html` }));
+await test('policy "allowedReadOnly": opening a page there asks (it is read only), reading needs no window, acting asks to upgrade', async () => {
+  const { info: navInfo, r: nav } = await withWindow(h.call('navigate', { tabId, url: `${LRO}/basic.html` }), 'once');
+  expect(navInfo.origin === LRO && /Open this page/.test(navInfo.title), 'expected the "open this page?" window: ' + JSON.stringify(navInfo));
   expect(!nav.isError, nav.text);
   expect(!(await noWindow(h.call('read_page', { tabId }))).isError, 'read_page failed');
   const { info, r } = await withWindow(h.call('computer', { tabId, action: 'left_click', ref: await refFor('Clicked 0 times') }), 'deny');
@@ -594,9 +624,18 @@ const trusted = /Input mode: trusted/.test(tctx.text);
 const tpage = async () => (await T.call('read_page', { tabId: ttab, max_chars: 100000 })).text;
 const tref = async (q) => refOf((await T.call('find', { tabId: ttab, query: q })).text);
 
+async function tOpenReadOnly(url) {
+  expect(!(await T.call('navigate', { tabId: ttab, url: `${S}/goto.html?ms=0&to=${encodeURIComponent(url)}` })).isError, 'navigate');
+  for (let i = 0; i < 100 && !(await T.call('tabs_context_mcp', {})).text.includes(url); i++)
+    await sleep(100);
+  expect((await T.call('tabs_context_mcp', {})).text.includes(url), 'the tab never reached ' + url);
+}
+
 await test('trusted input: a read-only site can be scrolled but not clicked (the upgrade window times out)', async () => {
   expect(trusted, 'trusted input did not start: ' + tctx.text);
-  expect(!(await T.call('navigate', { tabId: ttab, url: `${A}/consequence.html` })).isError, 'navigate');
+  // Nobody answers windows in this phase, and opening a page on a read-only site asks (D9): an
+  // approved page takes the tab there by itself, as a link the person followed would.
+  await tOpenReadOnly(`${A}/consequence.html`);
   const sc = await T.call('computer', { tabId: ttab, action: 'scroll', coordinate: [300, 300], scroll_direction: 'down' });
   expect(!sc.isError && /trusted input/.test(sc.text), sc.text);
   await T.call('computer', { tabId: ttab, action: 'scroll', coordinate: [300, 300], scroll_direction: 'up', scroll_amount: 10 });
@@ -609,7 +648,7 @@ await test('trusted input: a read-only site can be scrolled but not clicked (the
 
 await test('trusted input: reading keys on a read-only site stop when focus moves onto a form control', async () => {
   expect(trusted, 'trusted input did not start');
-  expect(!(await T.call('navigate', { tabId: ttab, url: `${A}/readonly-keys.html` })).isError, 'navigate');
+  await tOpenReadOnly(`${A}/readonly-keys.html`);
   const r = await T.call('computer', { tabId: ttab, action: 'key', text: 'Escape ArrowDown ArrowDown' });
   expect(r.isError && /reading only/.test(r.text), r.text);
   expect(/Sort: one/.test(await tpage()), 'the select changed on a read-only site');

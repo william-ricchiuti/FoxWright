@@ -357,6 +357,33 @@ async function readCapped(r, maxBytes) {
   return buf;
 }
 
+/**
+ * On a site approved for reading only, loading a page or downloading a document again sends a new
+ * request with the person's cookies, and on some sites that alone changes things (a sign-out link,
+ * an unsubscribe or a one-click confirm link). So it asks first, once each time (D9). Shown: the
+ * site and the path, never the query (it can carry tokens).
+ */
+async function confirmReadOnlyRequest(tab, url, what) {
+  const o = originOf(url);
+  if (!o || levelOf(o) !== 'read')
+    return;
+  let place = '';
+  try {
+    const u = new URL(url);
+    place = (u.pathname.length > 80 ? u.pathname.slice(0, 79) + '…' : u.pathname) + (u.search ? ' (with a query)' : '');
+  } catch { /* history: no address yet */ }
+  const doing = { open: 'opens this page', reload: 'loads this page again', back: 'goes back in this tab\'s history', forward: 'goes forward in this tab\'s history', document: 'downloads this document again' }[what];
+  const a = await askUser({ type: 'action', navigation: true, origin: o, tabTitle: tab.title, element: { role: what === 'document' ? 'document' : 'page', name: place || what, reason: `${doing} on a site you approved for reading only; on some sites opening a page changes things (signs you out, unsubscribes, confirms a link from an email)` }, tabId: tab.id });
+  if (a === 'once') {
+    await requireTab(tab.id);
+    assertLive(tab.id);
+    return;
+  }
+  if (a === 'timeout')
+    throw new Error(`Waiting for the user to allow opening ${o}${place} timed out. Ask the user to answer the Foxwright window, then try again.`);
+  throw new Error(`The user did not allow opening ${o}${place}. ${o} is approved for reading only, and opening pages there needs the user's OK each time (it sends a request with their cookies). Read the page that is open, or ask the user to give the site full access in the Foxwright toolbar popup.`);
+}
+
 const REFETCH_MS = 30000;
 const timedOut = e => e?.name === 'TimeoutError' || e?.name === 'AbortError';
 
@@ -375,6 +402,7 @@ async function refetchTabDocument(tab, maxBytes) {
   const doc = docTypes.get(tab.id);
   if (doc && doc.method && doc.method !== 'GET')
     throw new Error(`The document was the answer to a ${doc.method} request, so Foxwright can't download it again.`);
+  await confirmReadOnlyRequest(tab, tab.url, 'document');
   // force-cache: the copy Firefox just showed is usually still in its cache, so no new download.
   let r;
   try {
@@ -910,7 +938,10 @@ async function afterAction(tab, before, r) {
     try {
       const url = normalizeUrl(r.openUrl);
       assertLive(tab.id);
+      const before = levelOf(originOf(url));
       await ensureOriginPermission(url, undefined, 'read', tab.id);
+      if (before === 'read')
+        await confirmReadOnlyRequest(tab, url, 'open');
       assertLive(tab.id);
       const nt = await createAgentTab(url, false);
       extra.push(`The link opens in a new tab: created tab ${nt.id} (${url}) in the Foxwright group.`);
@@ -1210,6 +1241,8 @@ export const tools = {
     let navSince = Date.now();
     let requested = null;
     if (args.url === 'back' || args.url === 'forward') {
+      // History may lead anywhere on the site the tab shows; on a read-only site, ask first.
+      await confirmReadOnlyRequest(tab, tab.url, args.url);
       const go = (dir) => {
         assertLive(tab.id);
         return dir === 'back' ? browser.tabs.goBack(tab.id) : browser.tabs.goForward(tab.id);
@@ -1230,7 +1263,13 @@ export const tools = {
       }
     } else {
       const url = normalizeUrl(args.url);
-      await ensureOriginPermission(url, undefined, 'read', tab.id); // ask before sending the user's cookies anywhere new (no tab title: it's the page being left, not the site asked about)
+      // Ask before sending the user's cookies anywhere new (no tab title: it's the page being left,
+      // not the site asked about). A site already approved for reading only asks for this page too;
+      // one the person approves right now for this navigation doesn't ask twice.
+      const before = levelOf(originOf(url));
+      await ensureOriginPermission(url, undefined, 'read', tab.id);
+      if (before === 'read')
+        await confirmReadOnlyRequest(tab, url, url.split('#')[0] === String(tab.url || '').split('#')[0] ? 'reload' : 'open');
       await requireTab(tab.id); // the user may have dragged the tab out of the group while answering
       assertLive(tab.id);
       // Count loads from here: one the page started while the permission window was open (a
@@ -1418,10 +1457,12 @@ export const tools = {
       // private window) it would read the JSON as a different identity. Don't.
       if (t.cookieStoreId && t.cookieStoreId !== 'firefox-default')
         throw new Error(`${viewerNote}\nFoxwright won't re-fetch it: the tab is in a container, and a re-fetch would use the default cookies instead of the container's. Take a screenshot to see what's on screen, or ask the user to open it in a normal tab.`);
+      await confirmReadOnlyRequest(t, t.url, 'document');
       // Never follow a redirect: it could lead to a site the user hasn't approved, with their cookies.
+      // force-cache: the copy Firefox just showed is usually still cached, so no new request.
       let r;
       try {
-        r = await fetch(t.url, { credentials: 'include', redirect: 'error', signal: AbortSignal.timeout(REFETCH_MS) });
+        r = await fetch(t.url, { credentials: 'include', cache: 'force-cache', redirect: 'error', signal: AbortSignal.timeout(REFETCH_MS) });
       } catch (fe) {
         if (timedOut(fe))
           throw new Error(`${viewerNote}\nRe-fetching it took longer than ${REFETCH_MS / 1000} s, so Foxwright gave up. Try again later, or take a screenshot.`);

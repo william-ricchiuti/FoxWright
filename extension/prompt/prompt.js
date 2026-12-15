@@ -55,11 +55,13 @@ function untrusted(s, max) {
     // "Confirm before consequential actions": what Foxwright found on the page (the element's role
     // and name, chosen by the website) and what the agent says it is doing (its own words).
     document.title = 'Foxwright: allow this action?';
-    $('title').textContent = 'Allow this action?';
-    $('body').textContent = 'The AI agent is about to press something that may send, buy, delete or submit, on:';
+    $('title').textContent = req.navigation ? 'Open this page?' : 'Allow this action?';
+    $('body').textContent = req.navigation
+      ? 'You allowed the agent to read this site only. It wants to load a page there with your login, on:'
+      : 'The AI agent is about to press something that may send, buy, delete or submit, on:';
     const el = req.element || {};
     $('element').hidden = false;
-    $('elname').textContent = `${untrusted(el.role, 30) || 'Element'} named (by the website): “${untrusted(el.name, 80)}”`;
+    $('elname').textContent = req.navigation ? `Address on that site: ${untrusted(el.name, 80)}` : `${untrusted(el.role, 30) || 'Element'} named (by the website): “${untrusted(el.name, 80)}”`;
     $('elreason').textContent = `Foxwright asks because it ${untrusted(el.reason, 120)}.`;
     if (req.summary) {
       $('summary').hidden = false;
