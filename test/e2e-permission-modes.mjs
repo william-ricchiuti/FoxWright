@@ -667,7 +667,8 @@ const tpage = async () => (await T.call('read_page', { tabId: ttab, max_chars: 1
 const tref = async (q) => refOf((await T.call('find', { tabId: ttab, query: q })).text);
 
 async function tOpenReadOnly(url) {
-  expect(!(await T.call('navigate', { tabId: ttab, url: `${S}/goto.html?ms=0&to=${encodeURIComponent(url)}` })).isError, 'navigate');
+  const nav = await T.call('navigate', { tabId: ttab, url: `${S}/goto.html?ms=400&to=${encodeURIComponent(url)}` });
+  expect(!nav.isError, 'navigate: ' + nav.text.slice(0, 300));
   for (let i = 0; i < 100 && !(await T.call('tabs_context_mcp', {})).text.includes(url); i++)
     await sleep(100);
   expect((await T.call('tabs_context_mcp', {})).text.includes(url), 'the tab never reached ' + url);
