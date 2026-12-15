@@ -20,6 +20,14 @@ function untrusted(s, max) {
     return;
   }
   $('origin').textContent = req.origin;
+  // A tab in a Firefox container has its own cookies and logins; the approval is for that container only.
+  if (req.container) {
+    const note = document.createElement('p');
+    note.className = 'fine';
+    note.id = 'container';
+    note.textContent = `In the Firefox container “${untrusted(req.container, 60)}”, which has its own logins. Approving here doesn't approve this site in your normal tabs or other containers.`;
+    $('origin').parentElement.after(note);
+  }
   // The title is chosen by the web page, so label it as such and keep it short: a hostile page
   // could otherwise use it to talk the user into allowing.
   if (req.tabTitle)

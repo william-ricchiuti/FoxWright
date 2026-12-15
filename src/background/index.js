@@ -307,7 +307,7 @@ browser.tabs.onCreated.addListener(async (tab) => {
 // Capture console output from the very start of page loads in agent tabs, on approved sites only.
 browser.webNavigation.onCommitted.addListener((d) => {
   const o = originOf(d.url);
-  if (state.groupTabIds.has(d.tabId) && o && isAllowed(o))
+  if (state.groupTabIds.has(d.tabId) && o && isAllowed(o, d.tabId))
     injectPageHooks(d.tabId, d.frameId);
 });
 

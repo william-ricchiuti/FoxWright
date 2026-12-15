@@ -73,6 +73,7 @@ export async function connectDriver(url) {
         alwaysShown: !$('always').hidden, hourShown: !$('hour').hidden, once: $('once').textContent,
         element: $('element').hidden ? '' : $('elname').textContent, reason: $('elreason').textContent,
         summary: $('summary').hidden ? '' : $('summary').textContent,
+        container: $('container') ? $('container').textContent : '',
         buttons: [...document.querySelectorAll('.actions button')].filter(b => !b.hidden).map(b => b.textContent) }; })())`).catch(() => null);
       if (v) {
         const o = JSON.parse(v);

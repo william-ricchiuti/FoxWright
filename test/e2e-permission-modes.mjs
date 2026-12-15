@@ -512,11 +512,53 @@ await test('container tab: the JSON re-fetch is refused (it would use the defaul
   const info = await ext(`const t = (await browser.tabs.query({})).find(x => (x.url || '').includes('data.json?container')); await browser.tabs.group({ groupId: (await browser.tabs.get(${tabId})).groupId, tabIds: [t.id] }); return { id: t.id, store: t.cookieStoreId };`);
   console.log(`      (container tab ${info.id}: cookieStoreId ${info.store})`);
   const before = xs.hits.filter(x => x.query === '?container').length;
-  const r = await noWindow(h.call('get_page_text', { tabId: info.id }));
+  // ${S} is approved in normal tabs only: in a container it asks first (approvals are per container).
+  const { r } = await withWindow(h.call('get_page_text', { tabId: info.id }), 'once');
   const after = xs.hits.filter(x => x.query === '?container').length;
   expect(r.isError && /container/.test(r.text), r.text.slice(0, 300));
   expect(after === before, 'the re-fetch was made anyway');
   await h.call('tabs_close_mcp', { tabId: info.id });
+});
+
+/** A tab in Firefox container 1 showing `url`, moved into the Foxwright group. */
+async function containerTab(url) {
+  await chromeEval(d, `(() => { const t = gBrowser.addTab(${JSON.stringify(url)}, { userContextId: 1, triggeringPrincipal: Services.scriptSecurityManager.getSystemPrincipal() }); return t.userContextId; })()`);
+  await sleep(1500);
+  return ext(`const t = (await browser.tabs.query({})).find(x => (x.url || '').includes(${JSON.stringify(url.split('/').pop())})); await browser.tabs.group({ groupId: (await browser.tabs.get(${tabId})).groupId, tabIds: [t.id] }); return { id: t.id, store: t.cookieStoreId };`);
+}
+
+await test('containers: a site approved in normal tabs is not approved in a container (it asks, naming the container); Deny refuses', async () => {
+  const c = await containerTab(`${A}/consequence.html?ctr-1`); // ${A}: approved (read only) in normal tabs, never in a container
+  try {
+    const { info, r } = await withWindow(h.call('read_page', { tabId: c.id }), 'deny');
+    expect(info.origin === A, JSON.stringify(info));
+    expect(/Firefox container/.test(info.container), 'the window should say the tab is in a container: ' + JSON.stringify(info.container));
+    expect(r.isError && /did not allow/.test(r.text), r.text.slice(0, 200));
+    // The approval for normal tabs is untouched, and nothing was stored for the container.
+    const st = await status();
+    expect(st.sessionAllowed.includes(A) && !st.sessionAllowed.some(o => o.startsWith(A + '#')), 'stored approvals: ' + JSON.stringify(st.sessionAllowed));
+  } finally {
+    await h.call('tabs_close_mcp', { tabId: c.id }).catch(() => {});
+  }
+});
+
+await test('containers: a site approved in a container is not approved in normal tabs; the popup lists the two apart', async () => {
+  const X = `http://xn--pple-43d.test:${P1}`; // not approved anywhere yet
+  const c = await containerTab(`${X}/basic.html?ctr-2`);
+  try {
+    const { r } = await withWindow(h.call('read_page', { tabId: c.id }), 'once');
+    expect(!r.isError, r.text.slice(0, 200));
+    const { info } = await withWindow(h.call('navigate', { tabId, url: `${X}/basic.html?normal` }), 'deny');
+    expect(info.origin === X, 'normal tab should ask for ' + X + ': ' + JSON.stringify(info));
+    const st = await status();
+    expect(st.sessionAllowed.some(o => o.startsWith(X + '#')) && !st.sessionAllowed.includes(X), 'stored approvals: ' + JSON.stringify(st.sessionAllowed));
+  } finally {
+    await h.call('tabs_close_mcp', { tabId: c.id }).catch(() => {});
+    const st = await status();
+    for (const o of st.sessionAllowed.filter(k => k.startsWith(X + '#')))
+      await ext(`return browser.runtime.sendMessage({ kind: 'removeSite', origin: ${JSON.stringify(o)} });`);
+    await noWindow(h.call('navigate', { tabId, url: `${S}/consequence.html` }));
+  }
 });
 
 await test('private windows: a private tab is never listed or usable, even in a "Foxwright" group; new agent tabs open in a normal window', async () => {

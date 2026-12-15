@@ -115,7 +115,9 @@ function render(s) {
   for (const [origin, kind] of entries) {
     const li = document.createElement('li');
     const span = document.createElement('span');
-    span.textContent = origin.replace(/^https:\/\//, '');
+    // A container approval is stored as "origin#container-id".
+    const [site, container] = origin.split('#');
+    span.textContent = site.replace(/^https:\/\//, '') + (container ? ` (container ${container.replace(/^firefox-container-/, '')})` : '');
     const em = document.createElement('em');
     em.textContent = kind;
     span.appendChild(em);

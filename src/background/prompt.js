@@ -47,6 +47,8 @@ function tidyRequest(req) {
     out.tabTitle = shown(req.tabTitle, 120);
   if (req.summary !== undefined)
     out.summary = shown(req.summary, 120);
+  if (req.container !== undefined)
+    out.container = shown(req.container, 60);
   if (req.element)
     out.element = { role: shown(req.element.role, 30), name: shown(req.element.name, 80), reason: shown(req.element.reason, 160) };
   if (Array.isArray(req.files)) {
@@ -68,7 +70,7 @@ function ask(req) {
   req = tidyRequest(req);
   delete req.tabId;
   // Consequential-action confirmations are about one element, never shared between calls.
-  const key = req.type === 'upload' || req.type === 'action' ? null : `${req.type}:${req.origin}`;
+  const key = req.type === 'upload' || req.type === 'action' ? null : `${req.type}:${req.origin}:${req.container || ''}`;
   if (key && byKey.has(key)) {
     const open = byKey.get(key);
     open.entry.at = Date.now(); // another request now waits on it too (see abandonPrompts)
