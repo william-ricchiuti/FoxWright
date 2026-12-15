@@ -1677,6 +1677,10 @@ export const tools = {
   },
 
   async file_upload(args) {
+    // The one-step upload (an MCP server from before 0.9) carries the contents and a separate list
+    // to show; nothing proves they are the same files. With uploads confirmed, refuse it.
+    if (state.confirmUploads)
+      throw new Error('Uploads need the Foxwright MCP server 0.9 or newer, which lets the user approve exactly the files that are attached. Ask the user to run `npx foxwright-firefox@latest setup` and restart this AI client. Nothing was uploaded.');
     const tab = await tabForPageTool(args, 'full');
     const frameId = args.ref ? frameForRef(tab.id, args.ref) : 0;
     if (frameId)
@@ -1967,6 +1971,11 @@ export const tools = {
     }
     if (!Array.isArray(args.paths) || !args.paths.length)
       throw new Error('No files to upload.');
+    if (args.paths.length > MAX_UPLOAD_FILES)
+      throw new Error(`At most ${MAX_UPLOAD_FILES} files can be uploaded at a time. Upload them in smaller groups.`);
+    // The digest of exactly the files the MCP server listed; an older MCP server sends none.
+    if (typeof args.manifest !== 'string' || !/^[a-f0-9]{64}$/.test(args.manifest))
+      throw new Error('Uploads need the Foxwright MCP server 0.9 or newer, which lets the user approve exactly the files that are attached. Ask the user to run `npx foxwright-firefox@latest setup` and restart this AI client. Nothing was uploaded.');
     const origin = (await frameOriginOf(tab.id, frameId)) || originOf(tab.url) || tab.url;
     const ok = state.confirmUploads ? await askUser({ type: 'upload', origin, tabTitle: tab.title, files: args.paths, tabId: tab.id }) : 'once';
     if (ok !== 'once')
@@ -1974,8 +1983,9 @@ export const tools = {
     await requireTab(tab.id); // still in the group after the user answered
     assertLive(tab.id); // Stop pressed at the same moment as Allow
     const token = crypto.randomUUID();
-    approvedUploads.set(token, { tabId: tab.id, frameId, origin, ref: args.ref, x, y, count: args.paths.length, at: Date.now(), gen: state.pauseGen });
-    return { data: { token } };
+    approvedUploads.set(token, { tabId: tab.id, frameId, origin, ref: args.ref, x, y, count: args.paths.length, manifest: args.manifest, at: Date.now(), gen: state.pauseGen });
+    // bound: the files sent with this token are checked against what the user approved (0.9+).
+    return { data: { token, bound: true } };
   },
 
   /** file_upload step 2: the contents, for an approval from _upload_ask (single use, 2 minutes, same page). */
@@ -1987,8 +1997,8 @@ export const tools = {
     // Approved before a Stop: Resume doesn't bring the approval back.
     if (u.gen !== state.pauseGen)
       throw new Error(PAUSED_MSG);
-    if (!Array.isArray(args.files) || args.files.length !== u.count)
-      throw new Error('The files don\'t match what the user approved. Call file_upload again.');
+    if (!Array.isArray(args.files) || args.files.length !== u.count || !(await sameManifest(args.files, u.manifest)))
+      throw new Error('The files don\'t match what the user approved. Nothing was uploaded; call file_upload again.');
     const tab = await tabForPageTool({ tabId: u.tabId });
     const now = (await frameOriginOf(tab.id, u.frameId)) || originOf(tab.url) || tab.url;
     if (now !== u.origin)
@@ -1999,6 +2009,25 @@ export const tools = {
 };
 
 const approvedUploads = new Map(); // token -> what the user approved in _upload_ask
+const MAX_UPLOAD_FILES = 20; // every file is listed in the window the user answers
+
+/** Do these files (name, size, contents, in this order) have the digest the user approved? */
+async function sameManifest(files, manifest) {
+  const hex = async (bytes) => [...new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))].map(b => b.toString(16).padStart(2, '0')).join('');
+  const entries = [];
+  for (const f of files) {
+    if (!f || typeof f.name !== 'string' || typeof f.base64 !== 'string')
+      return false;
+    let bytes;
+    try {
+      bytes = Uint8Array.from(atob(f.base64), c => c.charCodeAt(0));
+    } catch {
+      return false;
+    }
+    entries.push([f.name, bytes.length, await hex(bytes)]);
+  }
+  return (await hex(new TextEncoder().encode(JSON.stringify(entries)))) === manifest;
+}
 
 /** Stop: approvals given for work under way (uploads) are void, also after Resume. */
 export function clearApprovals() {

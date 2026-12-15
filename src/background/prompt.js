@@ -39,7 +39,7 @@ function shown(s, max) {
   const t = String(s ?? '').replace(/[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]/g, ' ').replace(/["\u201c\u201d\u201e\u201f\u00ab\u00bb\u2033\u301d\u301e\uff02]/g, '\'').replace(/\s+/g, ' ').trim();
   return t.length > max ? t.slice(0, max - 1) + '…' : t;
 }
-const MAX_FILES_SHOWN = 40;
+const MAX_FILES_SHOWN = 20; // uploads are limited to 20 files, so every one is shown
 
 function tidyRequest(req) {
   const out = { ...req };

@@ -99,6 +99,29 @@ if (process.platform !== 'linux' || h.home === (await import('node:os')).homedir
     }
     expect(!asked.length, asked.join('\n'));
   }, { area: '5' });
+
+  await test('other AI tools\' sign-ins, Terraform state, wallets, Firefox-fork profiles and Foxwright\'s own key are refused without asking', async () => {
+    const more = ['.codex/auth.json', '.gemini/oauth_creds.json', '.local/share/opencode/auth.json', 'infra/prod.tfstate', 'infra/prod.tfstate.backup', '.bitcoin/wallet.dat', 'old/wallet.dat',
+      '.zen/abc.default/logins.json', '.floorp/x.default/cookies.sqlite', '.config/zen/profiles.ini', 'custom-fw-home/auth-token'];
+    const asked = [];
+    for (const g of more) {
+      const p = put(g);
+      const { r, asked: a } = await upload([p], ref);
+      if (a || !(r.isError && /credential or key/.test(r.text)))
+        asked.push(`${g} -> ${a ? 'asks the person (not refused)' : r.text.slice(0, 100)}`);
+    }
+    expect(!asked.length, asked.join('\n'));
+  }, { area: '5' });
+
+  await test('21 files are refused before anything is asked or read; 20 files are all named in the window', async () => {
+    const files = Array.from({ length: 21 }, (_, i) => put(`Documents/batch/file-${String(i + 1).padStart(2, '0')}.txt`, `file ${i + 1}\n`));
+    const big = await upload(files, ref);
+    expect(!big.asked && big.r.isError && /at most 20 files/.test(big.r.text), `21 files: ${big.asked ? 'the person was asked' : big.r.text.slice(0, 120)}`);
+    const ok = await upload(files.slice(0, 20), ref);
+    expect(ok.asked, 'no window for 20 files');
+    const missing = files.slice(0, 20).filter(f => !ok.asked.includes(path.basename(f)));
+    expect(!missing.length && !/more files/.test(ok.asked), `files not shown in the window: ${missing.map(f => path.basename(f)).join(', ')}${/more files/.test(ok.asked) ? ' (it says "more files")' : ''}`);
+  }, { area: '5' });
 }
 
 await test('upload_image: the permission window says which site the screenshot was taken on', async () => {

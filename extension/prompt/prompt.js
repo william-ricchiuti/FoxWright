@@ -33,7 +33,7 @@ function untrusted(s, max) {
   if (req.type === 'upload') {
     document.title = 'Foxwright: allow file upload?';
     $('title').textContent = 'Upload files to this site?';
-    $('body').textContent = 'The AI agent wants to attach these files from your computer to a page on:';
+    $('body').textContent = 'The AI agent wants to attach these files from your computer to a page on the site below. Foxwright has read them on this computer to check that exactly these files are attached; nothing is sent until you click Upload.';
     const ul = $('files');
     ul.hidden = false;
     for (const f of req.files || []) {
