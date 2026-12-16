@@ -23,7 +23,7 @@ On Ubuntu, the built-in Firefox is a Snap, which usually can't start the helper:
 
 ![Foxwright asks before the agent may use a site; the agent then fills in a three-step signup form while its tab glows orange and a pill shows each action with a Stop button](docs/demo.gif)
 
-*A real Claude Code session, recorded before the rename (so the pill says Kitsune), sped up 1.5×. The orange glow and the in-page pill show which tab the agent is using. The striped address bar is from the test profile's remote-debugging mode.*
+*Recorded from the current interface by `scripts/demo-gif.mjs`, which calls Foxwright's real tools on a local test page (no AI app in the loop). The orange glow and the in-page pill show which tab the agent is using.*
 
 Foxwright is a Firefox extension plus a small helper program. The helper gives your AI client the same tools Claude in Chrome has (`read_page`, `find`, `computer`, `form_input`, `navigate`, …), so the agent already knows how to use them.
 
