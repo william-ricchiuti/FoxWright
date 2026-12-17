@@ -12,7 +12,7 @@ Let Claude, Codex, Cursor or another AI app on your computer use your real Firef
 
 ## Description
 
-Foxwright connects an AI app that runs on your own computer (Claude Desktop, Claude Code, Codex, Cursor, VS Code, Gemini CLI, Windsurf, Zed or any other MCP app) to the Firefox you already use, with your logins and extensions. The agent gets the same browser tools it has with Claude in Chrome: open pages, read them, click, type, fill in forms and take screenshots.
+Foxwright connects an AI app that runs on your own computer (Claude Desktop, Claude Code, Codex, Cursor, VS Code, Gemini CLI, Windsurf, Zed or any other MCP app) to the Firefox you already use, with your logins and extensions. The agent can open pages, read them, click, type, fill in forms and take screenshots. Its tool names are modeled on Claude in Chrome's; Foxwright is an independent project, not made by Anthropic.
 
 **Getting started (about five minutes)**
 
@@ -27,7 +27,7 @@ Foxwright connects an AI app that runs on your own computer (Claude Desktop, Cla
 - Optional: ask before every form submission and every button like Send, Pay or Delete.
 - Stop it at any time with the Stop button on the page, the toolbar button, or Alt+Shift+K. Stopping interrupts work in progress.
 - See what it did: the page shows the agent's description of each action, and the Activity page lists its actions and your answers. The log stays on your computer and never contains what was typed.
-- Password fields are never shown to the agent. File uploads need your OK every time, and key or credential files are always refused.
+- Password fields are never shown to the agent, and passwords are greyed out in screenshots, even after a page's "Show password" button. File uploads need your OK every time, and key or credential files are always refused.
 
 **How it works**
 

@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/william-ricchiuti/FoxWright/actions/workflows/ci.yml/badge.svg)](https://github.com/william-ricchiuti/FoxWright/actions/workflows/ci.yml)
 
-**Let Claude (or any MCP-capable AI agent) use your real Firefox**: your tabs, your logins, your extensions. It works the same way Claude in Chrome does in Chrome.
+**Let Claude (or any MCP-capable AI agent) use your real Firefox**: your tabs, your logins, your extensions.
 
 ## Your first 5 minutes
 
@@ -25,7 +25,7 @@ On Ubuntu, the built-in Firefox is a Snap, which usually can't start the helper:
 
 *Recorded from the current interface by `scripts/demo-gif.mjs`, which calls Foxwright's real tools on a local test page (no AI app in the loop). The orange glow and the in-page pill show which tab the agent is using.*
 
-Foxwright is a Firefox extension plus a small helper program. The helper gives your AI client the same tools Claude in Chrome has (`read_page`, `find`, `computer`, `form_input`, `navigate`, …), so the agent already knows how to use them.
+Foxwright is a Firefox extension plus a small helper program. The helper gives your AI client browser tools (`read_page`, `find`, `computer`, `form_input`, `navigate`, …) whose names and arguments are modeled on Claude in Chrome's published tool definitions. Foxwright is an independent project, not made by or affiliated with Anthropic, and its behavior differs where Firefox's APIs differ from Chrome's.
 
 ```
  Claude Code / Claude Desktop / any MCP client
@@ -54,7 +54,7 @@ Chrome extensions can call Chrome's DevTools protocol (`chrome.debugger`). That'
 | kitsune (junyeong-nero; Python, unrelated to this project) | yes, in background tabs; your own tabs are read-only until you approve | Playwright MCP's tool names and snapshot | not stated in its README | local bridge with a token; read / draft / act modes |
 | **Foxwright** | **yes** | full accessibility outline (roles, names, states, values, refs), iframes included | synthetic events tuned per framework; **real input automatically** when Firefox runs with remote debugging | owner-only socket, no open port; per-site approval in an extension-owned window |
 
-If you don't need your own logged-in browser, Playwright MCP is a solid choice. Among the tools that use your own Firefox, Foxwright's differences are Claude in Chrome's exact tool set (skills and prompts written for it work unchanged), real input through WebDriver BiDi when you turn it on, no TCP port at all in the default mode, several Firefox profiles at once, and a published real-agent evaluation (below).
+If you don't need your own logged-in browser, Playwright MCP is a solid choice. Among the tools that use your own Firefox, Foxwright's differences are tool names and arguments modeled on Claude in Chrome's, real input through WebDriver BiDi when you turn it on, no TCP port at all in the default mode, several Firefox profiles at once, and a published real-agent evaluation (below).
 
 How Foxwright fills the gaps:
 
@@ -85,7 +85,7 @@ The same 17 tasks with other models and agents (default input mode, November 202
 | OpenCode, DeepSeek v4-pro | **17/17** | 19 s | 6 | $0.09 |
 | OpenCode, DeepSeek v4.1 flash (free) | **17/17** | 19 s | 6 | $0 |
 
-So Foxwright's tools aren't tied to Claude: models that weren't trained on Claude in Chrome's tool names used them without changes. Each agent could reach the web only through Foxwright (shell, web fetch/search and built-in browsers off). DeepSeek v4-pro failed the rich-text task once in an earlier run, which is the kind of variance one run per task can hide. Reports: [GPT](docs/agent-eval-gpt.md), [DeepSeek v4-pro](docs/agent-eval-deepseek-v4-pro.md), [DeepSeek flash](docs/agent-eval-deepseek-flash.md). Run them with `node test/agent-eval.mjs --agent codex` or `--agent opencode --model provider/model`.
+So Foxwright's tools aren't tied to Claude: models from other vendors used them without changes. Each agent could reach the web only through Foxwright (shell, web fetch/search and built-in browsers off). DeepSeek v4-pro failed the rich-text task once in an earlier run, which is the kind of variance one run per task can hide. Reports: [GPT](docs/agent-eval-gpt.md), [DeepSeek v4-pro](docs/agent-eval-deepseek-v4-pro.md), [DeepSeek flash](docs/agent-eval-deepseek-flash.md). Run them with `node test/agent-eval.mjs --agent codex` or `--agent opencode --model provider/model`.
 
 Version 0.3.0 scored 16/16 on the first 16 tasks with looser checks ($1.57 and $1.58; the model wasn't recorded then). The very first version scored 14/16. The agent's own transcripts drove the fixes: multi-step batching, text search within a page, a `form_input` that handles custom dropdowns, word selection on double-click, and more forgiving arguments. Full reports: [synthetic](docs/agent-eval-synthetic.md), [trusted](docs/agent-eval-trusted.md).
 
@@ -171,7 +171,7 @@ Without it, Foxwright works on most sites. The things that need real input are l
 - **Activity log.** The Activity page (toolbar popup → Activity) lists the agent's actions and your permission answers, newest first: time, site (origin only), tab, a short description and the result. Export it as JSON or clear it there; you can also turn it off.
 - **Commands stay on the approved site.** Every command is tied to the site you approved. If the page has since navigated to another site, the content script refuses it.
 - **File uploads need your OK each time.** Foxwright shows you every file's name and size (at most 20 files per upload) and waits for your confirmation. It reads the files on your computer first to fingerprint them, so that exactly the files you approved are attached and a file changed afterwards is refused; nothing is sent until you approve. Key and credential files are always refused: `~/.ssh`, `.env`, `*.pem`, cloud CLI credentials, other AI tools' sign-ins (Codex, Gemini, OpenCode), browser profiles including Zen, Floorp and LibreWolf (saved passwords and cookies), Terraform state, wallets, shell history, and Claude's own settings. Uploads need the extension and the helper from 0.9 on; with an older one Foxwright refuses the upload and says what to update.
-- **Passwords stay hidden.** Password fields appear to the agent as `(password, N characters)`, never their contents, even when Firefox has filled in a saved login or the page's "Show password" button turned them into plain text. Card numbers, security codes, one-time codes, PINs and fields a page masks with CSS are hidden the same way (`(secret value, N characters)`); an ordinary field that looks like one of these is hidden too. Screenshots, zoom, GIF frames and `upload_image` grey these fields out, in the page and in embedded frames; if Foxwright can't check a frame, it greys out the whole frame, and if it can't check the page, it takes no screenshot.
+- **Passwords stay hidden.** Password fields appear to the agent as `(password, N characters)`, never their contents, even when Firefox has filled in a saved login or the page's "Show password" button turned them into plain text. Card numbers, security codes, one-time codes, PINs and fields a page masks with CSS are hidden the same way (`(secret value, N characters)`); an ordinary field that looks like one of these is hidden too. Screenshots grey these fields out, in the page and in embedded frames; if Foxwright can't check a frame, it greys out the whole frame, and if it can't check the page, it takes no screenshot.
 - **The permission window can't be clicked by accident.** Its buttons only work after it has been on screen for a moment, so a window that pops up under your cursor mid-click can't catch that click. The default button is *Allow this session*, not *Always allow*. The page's title is shown, labelled as coming from the website.
 - **Stopping the agent.** Any of these pauses it:
   - the toolbar popup
@@ -188,7 +188,7 @@ Without it, Foxwright works on most sites. The things that need real input are l
 
 ## Tools
 
-Foxwright's tools are compatible with Claude in Chrome's: same names, same arguments, including `action_summary`, `upload_image` and choosing between browsers. Foxwright adds `handle_dialog`, `visible_only` for `read_page`, and `query`/`offset` for `get_page_text`.
+Foxwright's tool names and arguments are modeled on Claude in Chrome's published tool definitions, including `action_summary`, `upload_image` and choosing between browsers; behavior can differ, because Firefox extensions have no equivalent of Chrome's DevTools protocol. Foxwright adds `handle_dialog`, `visible_only` for `read_page`, and `query`/`offset` for `get_page_text`.
 
 | Tool | What it does |
 |---|---|
