@@ -1,6 +1,6 @@
 # addons.mozilla.org listing
 
-Copy these into the AMO developer hub when submitting the listed ("store") build. Updated for 0.8.3. AMO's description field takes a limited set of HTML/Markdown; the bold headings and lists below paste as they are.
+Copy these into the AMO developer hub when submitting the listed ("store") build. Updated for 0.9.1. AMO's description field takes a limited set of HTML/Markdown; the bold headings and lists below paste as they are.
 
 ## Name
 
@@ -50,6 +50,14 @@ Optional: start Firefox with `--remote-debugging-port=9222` and Foxwright sends 
 Foxwright was called Zenko until version 0.7.0, and Kitsune before 0.6.0.
 
 Source code, documentation and test results: https://github.com/william-ricchiuti/FoxWright
+
+## Release notes for 0.9.1 ("Version notes", shown to users)
+
+Paste into the version's release notes. Written for people using the add-on.
+
+```
+No changes to the add-on: this version keeps it in step with the helper, which now carries the details MCP app directories need to list Foxwright. No new permissions.
+```
 
 ## Release notes for 0.9.0 ("Version notes", shown to users)
 

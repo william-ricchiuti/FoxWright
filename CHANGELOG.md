@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.9.1 (2026-12-17)
+
+Listing metadata only; no change to the extension or the helper's behavior.
+
+- The npm package declares its MCP Registry name (`mcpName: io.github.william-ricchiuti/foxwright`), and the repository has a `server.json`, so the Official MCP Registry and the directories that read it can list Foxwright. The registry entry runs `npx foxwright-firefox mcp` and says that the extension and `npx foxwright-firefox setup` come first.
+- README and listing copy: Foxwright's tool names and arguments are described as modeled on Claude in Chrome's, not the same tool set, and the password-masking claim covers screenshots, the scope verified on the released 0.9.0.
+
 ## 0.9.0 (2026-12-15)
 
 A safety release from an outside security review of 0.8.3: secrets in screenshots and tool output, what Stop and the permission windows really stop, sites and Firefox containers, read-only sites and uploads. No new permissions and no new data collection. Update both parts: Firefox updates the extension from addons.mozilla.org, and `npx foxwright-firefox@latest setup` updates the helper (then restart your AI app). File uploads need both from 0.9 on.
