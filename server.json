@@ -1,0 +1,41 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.william-ricchiuti/foxwright",
+  "title": "Foxwright",
+  "description": "Use your real Firefox from MCP agents. Needs the Foxwright extension and setup first.",
+  "websiteUrl": "https://addons.mozilla.org/en-US/firefox/addon/foxwright/",
+  "repository": {
+    "source": "github",
+    "subfolder": "host",
+    "url": "https://github.com/william-ricchiuti/FoxWright"
+  },
+  "version": "0.9.1",
+  "packages": [
+    {
+      "registryType": "npm",
+      "identifier": "foxwright-firefox",
+      "version": "0.9.1",
+      "runtimeHint": "npx",
+      "transport": {
+        "type": "stdio"
+      },
+      "packageArguments": [
+        {
+          "description": "Run the Foxwright MCP server on stdio. Install the Firefox extension and run npx foxwright-firefox setup first, or no Firefox will be connected.",
+          "type": "positional",
+          "value": "mcp",
+          "isRequired": true
+        }
+      ]
+    }
+  ],
+  "_meta": {
+    "io.modelcontextprotocol.registry/publisher-provided": {
+      "setup": {
+        "extensionUrl": "https://addons.mozilla.org/en-US/firefox/addon/foxwright/",
+        "note": "Foxwright has two parts. Install the Firefox extension first, then run the setup command to install the local helper and connect your MCP app. Running the npm package alone does not complete setup. Requires Firefox 152+ and Node.js 20+.",
+        "setupCommand": "npx foxwright-firefox setup"
+      }
+    }
+  }
+}

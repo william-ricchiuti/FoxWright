@@ -36,6 +36,18 @@ Build: scripts are bundled with esbuild. The source zip has BUILDING.txt with ex
 To test: npx foxwright-firefox setup (or from the source zip: npm ci --prefix host && npm run build --prefix host && node host/dist/foxwright.mjs setup), connect an MCP client (claude mcp add foxwright -- node ~/.foxwright/app/foxwright.mjs mcp) and ask it to read a page. Foxwright's permission window appears the first time the agent opens a site. test/e2e-safety.mjs covers the permission window and pause controls.
 ```
 
+### 0.9.1 reviewer notes (ready to paste)
+
+Under 3,000 characters, ready to paste. The user-facing version notes are in [amo/LISTING.md](amo/LISTING.md) ("Release notes for 0.9.1").
+
+```text
+New in 0.9.1: no change to the add-on's code. Only the version number in manifest.json changed (0.9.0 to 0.9.1), so the add-on and the helper keep matching versions. The helper (host/, not part of the add-on) adds an "mcpName" field to its npm package.json and the repository adds server.json, so MCP server directories can list it. No new permissions, no new data collection, manifest permissions unchanged.
+
+Foxwright lets a user-installed local AI agent operate tabs in a dedicated Foxwright tab group. Page content travels only through runtime.connectNative('foxwright') to the helper the user installs (npx foxwright-firefox@0.9.1 setup; source in host/). The extension does nothing until the helper is installed and an agent connects. The 0.9.0 notes below describe the current behavior in full.
+
+Scripts are bundled with esbuild; the source ZIP's BUILDING.txt rebuilds a byte-identical add-on.
+```
+
 ### 0.9.0 reviewer notes (ready to paste)
 
 Under 3,000 characters, ready to paste. The user-facing version notes are in [amo/LISTING.md](amo/LISTING.md) ("Release notes for 0.9.0").
