@@ -1,6 +1,7 @@
 # Foxwright
 
 [![CI](https://github.com/william-ricchiuti/FoxWright/actions/workflows/ci.yml/badge.svg)](https://github.com/william-ricchiuti/FoxWright/actions/workflows/ci.yml)
+[![Foxwright MCP server – quality and maintenance score on Glama](https://glama.ai/mcp/servers/william-ricchiuti/FoxWright/badges/score.svg)](https://glama.ai/mcp/servers/william-ricchiuti/FoxWright)
 
 **Let Claude (or any MCP-capable AI agent) use your real Firefox**: your tabs, your logins, your extensions.
 
