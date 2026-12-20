@@ -40,7 +40,7 @@ Foxwright is a Firefox extension plus a small helper program. The helper gives y
 
 ## Why this exists
 
-Chrome extensions can call Chrome's DevTools protocol (`chrome.debugger`). That's how Claude in Chrome gets a page outline and real mouse and keyboard input. Firefox extensions have no equivalent API ([bug 1316741](https://bugzilla.mozilla.org/show_bug.cgi?id=1316741)). Several projects now connect AI agents to Firefox, each with different trade-offs. This is how they compare (re-checked November 2026), based on each project's own code and README:
+Chrome extensions can call Chrome's DevTools protocol (`chrome.debugger`). That's how Claude in Chrome gets a page outline and real mouse and keyboard input. Firefox extensions have no equivalent API ([bug 1316741](https://bugzilla.mozilla.org/show_bug.cgi?id=1316741)). Several projects now connect AI agents to Firefox, each with different trade-offs. This is how they compare as of November 2026 (not rechecked for 0.9.1), based on each project's own code and README:
 
 | | Your real profile (logins, extensions)? | Page outline for the AI | Input that React/Vue/editors accept | Security |
 |---|---|---|---|---|
@@ -71,14 +71,14 @@ How Foxwright fills the gaps:
 
 Claude Code was given 17 everyday browser tasks and allowed to use only Foxwright's tools. Each result was then checked in the browser by an independent verifier, not taken from the agent's word. The tasks were logins, a full shop checkout, React forms, custom dropdowns, drag-and-drop, a JavaScript confirm dialog, drawing on a canvas, a rich-text editor, file upload, research across two tabs, a site's own search, looking facts up on Wikipedia, Hacker News and gov.uk, and a local three-step sign-up form with validation errors.
 
-Results for the current code (November 2026, macOS, Firefox 158, Claude Opus 5.5), one run per task, with every site pre-approved:
+Results from 2026-11-08 (macOS, Firefox 158, Claude Opus 5.5), one run per task, with every site pre-approved. These runs predate 0.9.0 and haven't been repeated since. The reports don't record the Foxwright version; git shows they were committed with the 0.4.0 release:
 
 | Input mode | Tasks completed | Median time | Median tool calls | Cost for all 17 |
 |---|---|---|---|---|
 | Synthetic (default) | **17/17** | 36 s | 7 | $4.05 |
 | Trusted (remote debugging) | **17/17** | 31 s | 6 | $3.68 |
 
-The same 17 tasks with other models and agents (default input mode, November 2026, same checks):
+The same 17 tasks with other models and agents (default input mode, 2026-11-08, same checks; not recorded in the reports either, committed at 0.4.1, before the 0.4.2 release):
 
 | Agent and model | Tasks completed | Median time | Median tool calls | Cost for all 17 |
 |---|---|---|---|---|
@@ -250,7 +250,7 @@ node test/build-fixtures.mjs
 
 # End-to-end tests against a real Firefox. FIREFOX must point at the binary to test with.
 export FIREFOX=/path/to/firefox
-node test/e2e.mjs                           # 60 tests, synthetic input
+node test/e2e.mjs                           # 83 tests, synthetic input
 FOXWRIGHT_E2E_TRUSTED=1 node test/e2e.mjs     # same tests with WebDriver BiDi input
 node test/e2e-safety.mjs                    # presses the real permission-window and popup buttons
 node test/e2e-permissions.mjs               # approval timeouts, frame gating, uploads
@@ -260,7 +260,7 @@ node test/e2e-multi.mjs                     # two Firefox profiles: list, select
 node test/e2e-idle.mjs                      # still answers after the event page's idle timeout (75 s)
 node test/bidi-connect.mjs                  # real-input client vs a fake one-session Firefox (no browser)
 node test/bench-actions.mjs                 # latency of common tool calls
-node test/realsites.mjs                     # 51 tasks on real websites (needs internet)
+node test/realsites.mjs                     # 52 tasks on real websites (needs internet)
 node test/agent-eval.mjs [--trusted|--ask]  # a real Claude Code agent does 17 tasks (needs the claude CLI; about $4 with Opus 5.5)
 bash scripts/mac-test.sh [quick|agent]      # the main suites on macOS, against a throwaway copy of your Firefox
 npx web-ext lint --source-dir dist/store
@@ -269,7 +269,7 @@ node scripts/version.mjs check              # the three version numbers agree
 
 On Linux the tests don't touch your own Foxwright install: they set up the helper in a temporary home folder. On macOS they use your real `~/.foxwright`, so run `node host/dist/foxwright.mjs setup` again afterwards if you use a released version.
 
-Results are in [docs/TESTING.md](docs/TESTING.md). What's planned next is in [docs/ROADMAP.md](docs/ROADMAP.md). The checks automation can't do are listed in [docs/MANUAL-CHECKS.md](docs/MANUAL-CHECKS.md). The tests use `web-ext run` with a temporary profile. They configure Foxwright through an enterprise policy (`policies.json` → `3rdparty.Extensions`), which administrators can also use to pre-approve sites (`allowed`, `mode`, `promptTimeoutSec`, `confirmUploads`).
+Full local test rounds through 0.8.1 are in [docs/TESTING.md](docs/TESTING.md); for 0.9.x and later, see [CI](https://github.com/william-ricchiuti/FoxWright/actions/workflows/ci.yml). What's planned next is in [docs/ROADMAP.md](docs/ROADMAP.md). The checks automation can't do are listed in [docs/MANUAL-CHECKS.md](docs/MANUAL-CHECKS.md). The tests use `web-ext run` with a temporary profile. They configure Foxwright through an enterprise policy (`policies.json` → `3rdparty.Extensions`), which administrators can also use to pre-approve sites (`allowed`, `mode`, `promptTimeoutSec`, `confirmUploads`).
 
 Layout:
 

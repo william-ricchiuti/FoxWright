@@ -1,6 +1,22 @@
 # Test report: Foxwright
 
-_Latest run: audit round after 0.8.1, 2026-11-20 (below). Before that: 0.8.1 platform round (main at 0.8.0 plus test changes), 2026-11-16: Linux (Docker, arm64) with Firefox 152.0, 153.7.0esr, 160.0, 161.0b2 and Nightly 162.0a1 (2026-11-16 build), Node 20, 22 and 24; macOS 27 with Firefox 160.0. Older sections are marked with the version they were measured on._
+> **Historical results through 0.8.1.** The full local test rounds on this page stop at the audit round after 0.8.1 (2026-11-20). Nothing on this page was rerun for 0.8.2, 0.8.3, 0.9.0 (the safety release) or 0.9.1. For current status, see [CI on GitHub](https://github.com/william-ricchiuti/FoxWright/actions/workflows/ci.yml) and the 0.9.x CI record below.
+
+## 0.9.x: CI only (no local rounds)
+
+No local test round, real-site run or agent evaluation was recorded for 0.9.0 or 0.9.1. What exists is GitHub CI (16 jobs: Linux on Firefox latest and 152.0 and on Node 20 and 24, macOS e2e and safety in both input modes, Windows e2e in both modes plus the store build, a second local user and a non-ASCII profile path, the signed AMO build, npm installs on all three systems, and snap/flatpak sandbox probes):
+
+| Version | Commit | CI | Result |
+|---|---|---|---|
+| 0.9.0 (2026-12-15) | `b8bf0f5` (PR head `cbc48a1`, same tree) | [PR run](https://github.com/william-ricchiuti/FoxWright/actions/runs/49634258302) | all 16 jobs passed |
+| | | [main run](https://github.com/william-ricchiuti/FoxWright/actions/runs/49638004545) | 15/16; Linux · Firefox latest failed one `e2e-permission-modes` test (28 passed, 1 failed: "confirm before consequential actions also covers: message boxes, Ctrl+Enter, …") |
+| 0.9.1 (2026-12-17) | `5550708` (PR head `e626213`, same tree) | [PR run](https://github.com/william-ricchiuti/FoxWright/actions/runs/50188913137) | all 16 jobs passed |
+| | | [main run](https://github.com/william-ricchiuti/FoxWright/actions/runs/50195511113) | 15/16; Linux · Firefox 152.0 failed the same `e2e-permission-modes` test |
+| main after 0.9.1 (README and `glama.json` only) | `51405c9` | [main run](https://github.com/william-ricchiuti/FoxWright/actions/runs/50225279673) (2026-12-18) | all 16 jobs passed; `e2e.mjs` 83/83 in both modes on Linux (Firefox 162.0.1 and 152.0), macOS and Windows; `e2e-permission-modes` 29/29 |
+
+The same permission-modes test failed after both merges on code that passed it in the PR runs, so it looks intermittent, but the cause hasn't been investigated. Neither failed run was rerun.
+
+_Older rounds, newest first: audit round after 0.8.1, 2026-11-20 (below). Before that: 0.8.1 platform round (main at 0.8.0 plus test changes), 2026-11-16: Linux (Docker, arm64) with Firefox 152.0, 153.7.0esr, 160.0, 161.0b2 and Nightly 162.0a1 (2026-11-16 build), Node 20, 22 and 24; macOS 27 with Firefox 160.0. Older sections are marked with the version they were measured on._
 
 Every test drives Foxwright the way an AI client does: an MCP client calls the tools, and nothing else touches the browser. Each suite ran in both input modes:
 

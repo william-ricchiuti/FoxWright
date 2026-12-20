@@ -61,7 +61,21 @@ export async function connectDriver(url) {
       await evalIn(w.context, `(() => { const c = document.getElementById('readonly'); if (!c.checked) c.click(); return c.checked; })()`);
     }
     await evalIn(w.context, `document.getElementById('${button}').click()`);
+    await closed(w, button);
     return w;
+  }
+  /**
+   * The window sends the answer and closes itself only once Foxwright has received it, so the tool
+   * call can return while this window is still open. Wait until it is really gone: otherwise the
+   * next promptWindow() can pick up this one again (CI flake in e2e-permission-modes, 2026-12).
+   */
+  async function closed(w, button, ms = 5000) {
+    const t0 = Date.now();
+    while ((await contexts()).some(x => x.context === w.context)) {
+      if (Date.now() - t0 > ms)
+        throw new Error(`the permission window stayed open after pressing "${button}"`);
+      await sleep(30);
+    }
   }
   /** What the permission window shows (waits until it has filled itself in). */
   async function readWindow(w) {
