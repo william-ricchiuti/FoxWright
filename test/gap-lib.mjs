@@ -305,6 +305,14 @@ export async function connectPerson(url) {
     for (let i = 0; i < 100 && await evalIn(w.context, `document.getElementById('${button}').disabled`); i++)
       await sleep(50);
     await evalIn(w.context, `document.getElementById('${button}').click()`);
+    // The window closes itself only after Foxwright has the answer, so the tool call can return
+    // first. Wait until it is gone, or the next promptWindow() can pick it up again (see bidi-driver.mjs).
+    const t0 = Date.now();
+    while ((await contexts()).some(x => x.context === w.context)) {
+      if (Date.now() - t0 > 5000)
+        throw new Error(`the permission window stayed open after pressing "${button}"`);
+      await sleep(30);
+    }
     return w;
   }
   return { bidi, contexts, evalIn, promptWindow, answer, events, close: () => ws.close() };
