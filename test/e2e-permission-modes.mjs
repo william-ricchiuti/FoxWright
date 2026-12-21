@@ -83,6 +83,25 @@ const refFor = async (query) => {
   return ref;
 };
 const logOf = (text) => ((/Log:([^"\n]*)/.exec(text) || [])[1] || '').trim();
+/**
+ * The page in the agent tab moves on by itself: its own script sets location.href (run through
+ * WebDriver BiDi, which works on sites Foxwright hasn't approved), at a moment the test picks
+ * instead of on a timer. Returns once the tab has finished loading `to`.
+ */
+async function pageMovesTo(to, ms = 15000) {
+  const now = await ext(`return (await browser.tabs.get(${tabId})).url;`);
+  const ctx = (await d.contexts()).find(c => c.url === now);
+  expect(ctx, `no browsing context shows ${now}`);
+  await d.evalIn(ctx.context, `void (location.href = ${JSON.stringify(to)})`);
+  const t0 = Date.now();
+  for (;;) {
+    const t = await ext(`const t = await browser.tabs.get(${tabId}); return { url: t.url, status: t.status };`);
+    if (t.url === to && t.status === 'complete')
+      return;
+    expect(Date.now() - t0 < ms, `the tab did not move to ${to} (it shows ${t.url}, ${t.status})`);
+    await sleep(50);
+  }
+}
 
 await test('the site window offers "Read only" (unticked by default) and "Allow for 1 hour"', async () => {
   const { info, r } = await withWindow(h.call('navigate', { tabId, url: `${A}/consequence.html` }), 'once', { readOnly: true });
@@ -426,22 +445,17 @@ await test('confirm before sending: a tab dragged out of the group while the win
 
 await test('screenshot: a page that moves to another unapproved site while the permission window is open is not captured', async () => {
   const X = `http://b.test:${P2}`, Y = `http://c.test:${P2}`;
-  const y = `${Y}/basic.html?moved`;
-  const x = `${X}/goto.html?ms=2500&to=${encodeURIComponent(y)}`;
-  // An approved page sends the tab on to X (unapproved), which moves on to Y (unapproved) by itself.
-  expect(!(await noWindow(h.call('navigate', { tabId, url: `${S}/goto.html?ms=200&to=${encodeURIComponent(x)}` }))).isError, 'navigate');
-  await sleep(800);
+  // An approved page sends the tab on to X (unapproved), which moves on to Y (unapproved) by itself
+  // while the window for X is open. The test moves the pages itself, once the step before has
+  // returned, so neither hop can race the navigate call or the window.
+  expect(!(await noWindow(h.call('navigate', { tabId, url: `${S}/basic.html?start` }))).isError, 'navigate');
+  await pageMovesTo(`${X}/basic.html?x`);
   const call = h.call('computer', { tabId, action: 'screenshot' });
   const w = await d.promptWindow(15000);
   const info = await d.readWindow(w);
   expect(info.origin === X, 'expected a window for ' + X + ': ' + JSON.stringify(info));
-  // Wait until the tab shows Y, then approve X.
-  for (let i = 0; i < 60; i++) {
-    const ctx = (await d.contexts()).find(c => c.url.startsWith(Y));
-    if (ctx)
-      break;
-    await sleep(100);
-  }
+  // The tab moves on to Y while the person reads the window; then they approve X.
+  await pageMovesTo(`${Y}/basic.html?moved`);
   await d.answer('once', w);
   const r = await call;
   expect(r.isError && !r.images?.length, 'the screenshot showed a site nobody approved: ' + (r.isError ? '' : 'SUCCESS ') + r.text.slice(0, 200));
