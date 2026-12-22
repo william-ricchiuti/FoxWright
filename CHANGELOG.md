@@ -21,6 +21,12 @@
 - With simulated input, Space presses a focused button and ticks a checkbox (it scrolled the page), and Enter no longer presses a custom button (`role=button`, a menu item) twice.
 - With simulated input, hovering reaches menus that open on the `mouseenter` of the element around the link.
 - `form_input` refuses disabled controls, and a date, time or number the field can't read (naming the format it needs) instead of emptying the field. An empty value clears a searchable list instead of choosing its first option.
+- A page whose text says "Using tab 7" or "Created tab 7" could send later calls without a `tabId` to that tab.
+- `browser_batch` returns one block of text per step, so a page's text can't pass for the result of the next step.
+- The tools that only read (`read_page`, `find`, `get_page_text`, the console and network lists, `list_connected_browsers`) are marked as read-only for the AI client.
+- `setup` keeps the file permissions of Claude Desktop's settings (a private file became readable by other users of the computer), and mentions the old name Zenko only to people who had it.
+- Large uploads no longer keep the helper busy for seconds.
+- The `ws` library is updated to 8.23.4 (security fixes).
 
 ## 0.9.1 (2026-12-17)
 

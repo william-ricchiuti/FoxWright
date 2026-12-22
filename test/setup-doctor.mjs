@@ -129,6 +129,20 @@ await test('nodeCandidates prefers a link that resolves to this Node, and skips 
 });
 
 // ---------- setup + doctor without a browser ----------
+if (process.platform === 'linux') {
+  await test('setup keeps a private Claude Desktop settings file private, and mentions no old name to someone new', () => {
+    const sb = sandbox();
+    const cfgDir = path.join(sb.home, '.config/Claude'), cfg = path.join(cfgDir, 'claude_desktop_config.json');
+    fs.mkdirSync(cfgDir, { recursive: true });
+    fs.writeFileSync(cfg, JSON.stringify({ mcpServers: { other: { command: 'x', env: { API_KEY: 'k' } } } }), { mode: 0o600 });
+    const r = sb.run(['setup', '--claude-desktop']);
+    const mode = (fs.statSync(cfg).mode & 0o777).toString(8);
+    expect(JSON.parse(fs.readFileSync(cfg, 'utf8')).mcpServers.foxwright, r.out);
+    expect(mode === '600', `the settings file is now ${mode}`);
+    expect(!/Zenko|Kitsune/.test(r.out), r.out);
+  });
+}
+
 await test('doctor on a computer where setup never ran says so, and what to run', () => {
   const sb = sandbox();
   const r = sb.run(['doctor']);

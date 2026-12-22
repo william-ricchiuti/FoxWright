@@ -172,8 +172,9 @@ async function defaultTab() {
 }
 
 function noteTab(tool, args, r) {
-  const t = r?.content?.find?.(c => c.type === 'text')?.text || '';
-  const m = /(?:Created tab|Navigated tab|Using tab) (\d+)/.exec(t);
+  // Only Foxwright's own words name a new tab: a page's text can say "Using tab 7" too.
+  const m = tool === 'tabs_create_mcp' && !r?.isError
+    && (r?.content || []).map(c => /^Created tab (\d+) in the Foxwright group/.exec(c.text || '')).find(Boolean);
   if (m)
     lastTab = Number(m[1]);
   else if (typeof args?.tabId === 'number' && !r?.isError && tool !== 'tabs_close_mcp')
@@ -722,6 +723,7 @@ export async function runMcp() {
   };
 
   server.registerTool('list_connected_browsers', {
+    annotations: { readOnlyHint: true },
     description: 'List the Firefox browsers (profiles) connected to Foxwright right now, with their deviceId and name. Foxwright uses the first one connected unless you pick another with select_browser. Use this when the user wants a specific browser (e.g. their work profile).',
     inputSchema: {},
   }, async () => {
@@ -789,6 +791,7 @@ export async function runMcp() {
   });
 
   server.registerTool('read_page', {
+    annotations: { readOnlyHint: true },
     description: 'Get an accessibility outline of the page (roles, names, states, values) in YAML. Interactive elements carry refs like [ref=e12] that other tools accept. Much cheaper than a screenshot for understanding a page. Includes same-page iframes. Output is truncated at max_chars on a line boundary. After changing the page, repeat read_page with diff: true and the same tabId, filter, depth, ref_id, and visible_only as your initial read to get only changed lines. Refs stay valid.',
     inputSchema: {
       tabId,
@@ -804,6 +807,7 @@ export async function runMcp() {
   }, async (a) => call('read_page', a, a.wait_for ? 165000 : undefined));
 
   server.registerTool('find', {
+    annotations: { readOnlyHint: true },
     description: 'Find elements matching a short description (e.g. "search box", "add to cart button", "link to pricing"). Matches words against accessible names, roles, placeholders and link URLs. Returns up to 20 elements with refs and screenshot coordinates; also says when a match is inside a collapsed section that must be expanded first. With wait_for it first waits for something to appear (e.g. a dialog that opens after a click).',
     inputSchema: {
       query: z.string().optional().describe('What to look for.'),
@@ -891,6 +895,7 @@ Actions:
   });
 
   server.registerTool('get_page_text', {
+    annotations: { readOnlyHint: true },
     description: 'Return the readable text of the page, preferring the main article/content area. Long pages come in pages of max_chars (default 20000); pass query to get only the passages about something (e.g. "conservation status"), which is much cheaper than reading everything. Also reads PDFs open in Firefox\'s PDF viewer (text PDFs; not scans or encrypted ones) and plain-text pages.',
     inputSchema: {
       tabId,
@@ -919,7 +924,7 @@ Actions:
     },
   }, async (a) => call('handle_dialog', a));
 
-  server.registerTool('read_console_messages', {
+  server.registerTool('read_console_messages', { // (no readOnlyHint: `clear` empties the list)
     description: 'Read console output (log/info/warn/error/debug) and uncaught exceptions from a Foxwright tab. Capture starts when the tab joins the Foxwright group; reload to capture a page\'s startup logs. Provide a pattern to keep the output small.',
     inputSchema: {
       tabId,
@@ -930,7 +935,7 @@ Actions:
     },
   }, async (a) => call('read_console_messages', a));
 
-  server.registerTool('read_network_requests', {
+  server.registerTool('read_network_requests', { // (no readOnlyHint: `clear` empties the list)
     description: 'List HTTP requests (method, status, type, URL) made by a Foxwright tab. Cleared when the tab navigates to a different site.',
     inputSchema: {
       tabId,
@@ -1160,10 +1165,11 @@ Actions:
       out.push(`${i + 1}. ${tool}${args.action ? ` ${args.action}` : ''}: ${r.isError ? 'ERROR ' : ''}${txt}`);
       if (r.isError) {
         out.push(`Stopped after step ${i + 1} of ${actions.length}.`);
-        return { content: [{ type: 'text', text: out.join('\n') }], isError: true };
+        return { content: out.map(text => ({ type: 'text', text })), isError: true };
       }
     }
-    const content = [{ type: 'text', text: out.join('\n') }];
+    // One block per step: a page's text in one step can't pass for the result of the next.
+    const content = out.map(text => ({ type: 'text', text }));
     if (image)
       content.push(image);
     return { content };

@@ -12,6 +12,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { socketPath, foxwrightDir, logPath, browsersDir, browserSocketPath } from './paths.js';
+import { lineSplitter } from './lines.js';
 import { AUTH_VERSION, OLD_CLIENT_MSG, MAX_LINE, MAX_HANDSHAKE, readToken, nonce, proof, sameMac, b64, SecureChannel } from './auth.js';
 
 const MAX_TO_EXTENSION = 1024 * 1024; // Firefox limit for host -> extension messages
@@ -316,7 +317,7 @@ function onClientSocket(socket) {
   const waiting = [...clients.values()].filter(x => !x.chan);
   if (waiting.length > MAX_UNAUTHENTICATED)
     waiting[0].socket.destroy();
-  let buf = '';
+  const lines = lineSplitter();
   const ns = nonce();
   socket.setEncoding('utf8');
   const authTimer = setTimeout(() => socket.destroy(), 15000);
@@ -358,27 +359,21 @@ function onClientSocket(socket) {
     }
   };
   socket.on('data', (d) => {
-    buf += d;
-    if (buf.length > (c.chan ? MAX_LINE : MAX_HANDSHAKE)) { // nothing legitimate is this long
-      buf = '';
+    if (lines.length + d.length > (c.chan ? MAX_LINE : MAX_HANDSHAKE)) { // nothing legitimate is this long
+      lines.clear();
       socket.destroy();
       return;
     }
-    let nl;
-    while ((nl = buf.indexOf('\n')) >= 0) {
-      const line = buf.slice(0, nl);
-      buf = buf.slice(nl + 1);
-      if (!line.trim())
-        continue;
+    lines.push(d, (line) => {
       if (!c.chan) {
         try {
           preAuth(line);
         } catch (e) { // whatever an unauthenticated peer sends must never stop the helper
           log(`client ${clientId}: bad handshake message (${String(e?.message || e)}); closing`);
           socket.destroy();
-          return;
+          return false;
         }
-        continue;
+        return true;
       }
       let msg;
       try {
@@ -386,14 +381,15 @@ function onClientSocket(socket) {
       } catch (e) {
         log(`client ${clientId}: message failed to decrypt (${String(e?.message || e)}); closing`);
         socket.destroy();
-        return;
+        return false;
       }
       try {
         onClientMessage(clientId, msg);
       } catch (e) {
         log('bad client message', String(e));
       }
-    }
+      return true;
+    });
   });
   const bye = () => {
     clearTimeout(authTimer);
