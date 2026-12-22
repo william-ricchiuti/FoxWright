@@ -235,8 +235,12 @@ const handlers: Record<string, (args: any) => any> = {
   },
   locate: (a) => {
     const r = input.locate(a);
-    if (a.guard && !r.forward)
+    if (a.guard && !r.forward) {
       r.conseq = clickConsequence(input.elementAt(a.x, a.y), hereOrigin());
+      // A drag that ends on the same button is a click to Firefox; one that ends elsewhere isn't.
+      if (a.drag && !sameConsequence(r.conseq, clickConsequence(input.elementAt(a.x + a.drag.dx, a.y + a.drag.dy), hereOrigin())))
+        r.conseq = null;
+    }
     return r;
   },
   focusInfo: async (a) => {

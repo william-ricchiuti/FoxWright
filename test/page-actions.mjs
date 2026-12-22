@@ -69,4 +69,23 @@ await test('typing that was cancelled does not go on when the next command arriv
   expect(!r.ok && /Stopped/.test(r.error) && page.shown('f').length <= atOnce + 1 && atOnce < 200, `${atOnce} characters at the cancel, ${page.shown('f').length} later; ${JSON.stringify(r)}`);
 });
 
+// ---------- "Ask before sending, buying or deleting" ----------
+
+await test('typing a space on a focused "Pay now" button asks first, in a text field it does not', async () => {
+  const page = await fakePage('<button id=pay data-box="0,0,80,20">Pay now</button><button id=menu data-box="0,20,80,20">Menu</button><textarea id=t data-box="0,40,80,20"></textarea>');
+  const asks = async (id, text) => {
+    page.focus(id);
+    return !!(await page.send('focusInfo', { guard: { action: 'type', text } })).result.conseq;
+  };
+  expect(await asks('pay', 'a b'), 'a space presses the button');
+  expect(!(await asks('pay', 'ab')) && !(await asks('menu', 'a b')) && !(await asks('t', 'a b')), 'asked without need');
+});
+
+await test('a drag that starts and ends on "Pay now" asks first, one that ends elsewhere does not', async () => {
+  const page = await fakePage('<button id=pay data-box="0,0,80,20">Pay now</button><div id=x data-box="0,20,80,200">x</div>');
+  const asks = async drag => !!(await page.send('locate', { x: 5, y: 5, guard: true, drag })).result.conseq;
+  expect(await asks({ dx: 0, dy: 0 }) && await asks({ dx: 30, dy: 5 }) && await asks(undefined), 'did not ask');
+  expect(!(await asks({ dx: 0, dy: 60 })), 'asked for a drag that ends elsewhere');
+});
+
 finish();

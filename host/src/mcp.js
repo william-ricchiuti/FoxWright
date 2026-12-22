@@ -346,6 +346,9 @@ async function trustedComputer(a) {
 async function trustedComputerInner(a, st) {
   if (a.action === 'key' && ZOOM_KEYS.test(String(a.text || '').trim()))
     throw Object.assign(new Error('Page zoom shortcuts are not supported; use the zoom action to magnify a region instead.'), { fromHelper: true });
+  // WebDriver gives these characters a meaning (U+E007 is Enter): what looks like odd text would press keys.
+  if ((a.action === 'type' || a.action === 'key') && /[\uE000-\uE05D]/.test(String(a.text ?? '')))
+    throw Object.assign(new Error('The text has private-use characters (U+E000 to U+E05D), which Firefox would take as key presses such as Enter. Nothing was typed. Leave them out, and use the key action for keys.'), { fromHelper: true });
   const top = await bidi.contextFor(a.tabId, helper, 0);
   // The extension refuses _point/_focus while paused, so only a Stop pressed from here on matters.
   const pausesAtStart = pauseCount;
@@ -366,7 +369,7 @@ async function trustedComputerInner(a, st) {
   // Resolve where the action lands: frame-local CSS pixels + the frame's BiDi context
   // (Firefox routes BiDi pointer input into out-of-process iframes only via their own context).
   const locate = async (key = 'coordinate') => {
-    const p = (await helper.call('_point', { tabId: a.tabId, ref: key === 'coordinate' ? a.ref : undefined, coordinate: a[key], action: a.action, action_summary: a.action_summary }))?.data;
+    const p = (await helper.call('_point', { tabId: a.tabId, ref: key === 'coordinate' ? a.ref : undefined, coordinate: a[key], action: a.action, action_summary: a.action_summary, drag_to: key === 'start_coordinate' ? a.coordinate : undefined }))?.data;
     if (!p)
       return null;
     p.context = p.frameId ? await bidi.contextFor(a.tabId, helper, p.frameId) : top;

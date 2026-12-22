@@ -1814,16 +1814,20 @@ export const tools = {
     // args.action: the trusted action about to be sent there. Hover and scroll only need read access;
     // 'locate' is a lookup (GIF markers); anything else, or none, needs full access to that frame's site.
     const act = !['hover', 'scroll', 'locate'].includes(args.action);
-    const guard = state.confirmActions && CONFIRM_CLICKS.has(args.action);
+    // args.drag_to: where a drag that starts here ends (its end point is looked up without it).
+    const dragTo = args.action === 'left_click_drag' && Array.isArray(args.drag_to) ? args.drag_to : null;
+    const guard = state.confirmActions && (CONFIRM_CLICKS.has(args.action) || !!dragTo);
     const tab = await tabForPageTool(args, act ? 'full' : 'read');
-    let p = null;
-    if (args.ref) {
-      const frameId = frameForRef(tab.id, args.ref);
-      p = await sendContent(tab.id, frameId, 'refPoint', { ref: args.ref, guard });
-    } else if (Array.isArray(args.coordinate)) {
+    const find = async () => {
+      if (args.ref)
+        return sendContent(tab.id, frameForRef(tab.id, args.ref), 'refPoint', { ref: args.ref, guard });
+      if (!Array.isArray(args.coordinate))
+        return null;
       const c = await toCss(tab, args.coordinate);
-      p = await sendContent(tab.id, 0, 'locate', { x: c.x, y: c.y, guard });
-    }
+      const drag = dragTo ? { dx: dragTo[0] / c.scale - c.x, dy: dragTo[1] / c.scale - c.y } : undefined;
+      return sendContent(tab.id, 0, 'locate', { x: c.x, y: c.y, guard, drag });
+    };
+    let p = await find();
     if (!p)
       return { data: null };
     let frameId = frameIdFromPrefix(tab.id, p.prefix);
@@ -1835,9 +1839,7 @@ export const tools = {
       await confirmAction(tab, p.conseq, args.action_summary);
       // The confirmation can stay open for minutes: the page may have moved or replaced the target.
       // Locate it again, and click only if it is still what the user confirmed.
-      const again = args.ref
-        ? await sendContent(tab.id, frameForRef(tab.id, args.ref), 'refPoint', { ref: args.ref, guard })
-        : await sendContent(tab.id, 0, 'locate', { x: (await toCss(tab, args.coordinate)).x, y: (await toCss(tab, args.coordinate)).y, guard });
+      const again = await find();
       if (!again || !sameConseq(again.conseq, p.conseq) || frameIdFromPrefix(tab.id, again.prefix) !== frameId)
         throw new Error(`The page changed while the user was confirming "${p.conseq.name || p.conseq.role}", so Foxwright didn't click. Check the page (read_page or a screenshot) and try again.`);
       p = again;

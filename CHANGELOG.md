@@ -7,6 +7,7 @@
 - A screenshot taken while an embedded frame from an unapproved site was moving (late layout, a sliding ad) greyed out only the place it had before. Foxwright now measures these frames after the capture too, tries once more if they moved, and otherwise gives an error instead of an image, as it already did for password fields.
 - More files are refused for upload: Claude Code's `~/.claude.json`, `mcp.json` and the like (they hold API keys), `prod.env` and `.envrc`, PuTTY keys, Java keystores, Google Cloud and GitHub CLI credentials on Windows, Firefox's newer profile folder on Linux, and Vivaldi, Arc, Opera and the beta channels of Chrome and Edge. The README no longer says key and credential files are "always" refused: it is a list, and no list is complete.
 - Stop now also ends two things it missed with simulated input: `form_input` waiting for a dropdown's option to appear no longer chooses it afterwards, and a drag is let go without dropping.
+- With "Ask before sending, buying or deleting" on, three ways to press a button without the question are closed (real input only): typing text with a space while the button has focus, characters that WebDriver reads as keys such as Enter, and a drag that starts and ends on the button.
 
 **Fixed**
 - `read_network_requests` listed the address of the page a tab had just moved to (which can carry a sign-in token) if the tab left the approved site while the permission window was open. It now stops and says so, and never lists pages from sites you haven't approved.
