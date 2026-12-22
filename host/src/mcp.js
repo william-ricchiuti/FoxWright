@@ -14,6 +14,7 @@ import { connectedBrowsers } from './browsers.js';
 import { siteOfUrl, INHERITS } from './sites.js';
 import { Bidi } from './bidi.js';
 import { startRecording, stopRecording, clearRecording, isRecording, addFrame, exportGif, frameCount } from './gif.js';
+import { SECRET_DIRS, holdsPrivateKey, isKeynote, isSecretPath } from './secret-files.js';
 import { adaptToExtension, explainOldExtensionError, describeVersionMismatch } from './compat.js';
 
 const VERSION = typeof __FOXWRIGHT_VERSION__ !== 'undefined' ? __FOXWRIGHT_VERSION__ : '0.0.0';
@@ -942,7 +943,7 @@ Actions:
   }, async (a) => call('resize_window', a));
 
   server.registerTool('file_upload', {
-    description: 'Attach local files to a file input (or drop them on a drop zone) without opening the file picker. Give absolute file paths on this computer. The user confirms every upload in a Foxwright window; key/credential files are always refused.',
+    description: 'Attach local files to a file input (or drop them on a drop zone) without opening the file picker. Give absolute file paths on this computer. The user confirms every upload in a Foxwright window; known key and credential files are refused.',
     inputSchema: {
       paths: jsonish(z.union([z.array(z.string()), z.string()])).optional().describe('Absolute paths of files to upload.'),
       ref: z.string().optional().describe('Ref of the file input or drop zone.'),
@@ -964,10 +965,10 @@ Actions:
         a.tabId = await defaultTab();
       for (const p of list) {
         const abs = await fs.realpath(path.resolve(p));
-        if (isSecretPath(abs))
-          throw new Error(`Refusing to upload ${abs}: it looks like a credential or key file. If the user really wants this, they should attach it themselves.`);
         // Check type and size before reading: /dev/zero, a FIFO or a huge file would hang or exhaust memory.
         const st = await fs.stat(abs);
+        if (isSecretPath(abs) ? !(st.isFile() && await isKeynote(abs)) : st.isFile() && await holdsPrivateKey(abs))
+          throw new Error(`Refusing to upload ${abs}: it looks like a credential or key file. If the user really wants this, they should attach it themselves.`);
         if (await isHardLinkToSecret(st))
           throw new Error(`Refusing to upload ${abs}: it looks like a credential or key file (it is a second name for a file in one of your private folders). If the user really wants this, they should attach it themselves.`);
         if (!st.isFile())
@@ -1209,7 +1210,6 @@ Actions:
   helper.connect().then(() => bidi.available()).catch(() => {});
 }
 
-// Never upload obvious secrets, even if asked (a prompt-injected agent might try).
 // ---------- uploads: what the user approves is exactly what is attached ----------
 const MAX_UPLOAD_FILES = 20;
 const UPLOAD_NEEDS_NEW_EXTENSION = 'Uploads need the Foxwright extension 0.9 or newer, which checks that the files attached are exactly the ones the user approved. Firefox installs extension updates from addons.mozilla.org by itself; ask the user to check for add-on updates in about:addons. Nothing was uploaded.';
@@ -1228,44 +1228,6 @@ async function readSame(c, approved = false) {
   if (buf.length !== c.st.size)
     throw new Error(`${c.abs} changed while it was being read. Nothing was uploaded; call file_upload again.`);
   return buf;
-}
-
-const SECRET_DIRS = [
-  '.ssh', '.gnupg', '.aws', '.azure', '.kube', '.docker', '.foxwright', '.password-store', '1password', 'keychains',
-  '.config/gcloud', '.config/gh', '.config/op', '.config/rclone', '.local/share/keyrings', '.terraform.d', '.ssh2',
-  '.thunderbird', 'application support/thunderbird', 'microsoft/credentials', 'microsoft/protect',
-  // Claude Code / Claude Desktop settings and credentials
-  '.claude', '.config/claude', 'application support/claude', 'appdata/roaming/claude',
-  // browser profiles: saved logins, cookies, session tokens
-  '.mozilla/firefox', 'application support/firefox', 'appdata/roaming/mozilla', 'snap/firefox', '.var/app/org.mozilla.firefox',
-  '.librewolf', 'application support/librewolf', '.waterfox', '.config/librewolf', '.floorp', '.config/floorp', 'application support/floorp',
-  '.zen', '.config/zen', 'application support/zen', 'appdata/roaming/zen', 'appdata/roaming/floorp', 'appdata/roaming/librewolf',
-  // other AI tools' sign-ins and tokens
-  '.codex', '.gemini', '.config/opencode', '.local/share/opencode', 'application support/opencode',
-  // cryptocurrency wallets
-  '.bitcoin', '.electrum', '.ethereum', 'application support/bitcoin', 'appdata/roaming/bitcoin',
-  'google/chrome', '.config/google-chrome', '.config/chromium', 'bravesoftware', 'microsoft/edge', '.config/microsoft-edge',
-  'system32/config', // Windows password hives
-];
-const SECRET_FILES = new RegExp('(^|[\\\\/])(' + [
-  'id_(rsa|dsa|ecdsa|ed25519)[^\\\\/]*', '\\.pgpass', '\\.vault-token', '\\.my\\.cnf', '\\.s3cfg', '\\.boto', 'rclone\\.conf', 'credentials\\.(toml|tfrc\\.json)',
-  '\\.env(\\..*)?', '\\.netrc', '\\.npmrc', '\\.pypirc', '\\.git-credentials',
-  'credentials(\\.json)?', '.*\\.(pem|key|p12|pfx|kdbx|keychain-db|ovpn)',
-  'logins\\.json', 'key[34]\\.db', 'cookies\\.sqlite', 'login data', // browser secret stores, wherever they are
-  '\\.(bash|zsh|sh|python|node_repl|psql|mysql)_history', '\\.histfile', 'fish_history',
-  'shadow', 'gshadow', 'master\\.passwd', // Unix password databases
-  '.*\\.tfstate(\\.backup)?', 'wallet\\.dat', 'auth-token', 'auth\\.json', 'oauth_creds\\.json', // Terraform state, wallets, Foxwright's own key and other tools' tokens wherever they are
-].join('|') + ')$', 'i');
-
-// Case-insensitive filesystems (macOS, Windows) make ".SSH" the same folder as ".ssh".
-function isSecretPath(abs) {
-  const parts = abs.toLowerCase().split(/[\\/]/);
-  const hit = SECRET_DIRS.some(d => {
-    const segs = d.split('/');
-    return parts.some((_, i) => segs.every((sg, j) => parts[i + j] === sg));
-  });
-  // /proc and /sys expose live secrets (e.g. /proc/self/environ holds this process's API keys).
-  return hit || SECRET_FILES.test(abs) || /^\/(proc|sys)\//.test(abs);
 }
 
 /**
