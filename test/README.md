@@ -23,7 +23,7 @@ These tests run a real Firefox (via `web-ext run`, headless by default) with the
 | `background-rules.mjs` | What the network list shows, what Stop and a cancelled call end, what a call that takes too long says. The real background script against the stand-in of `capture-zoom.mjs`. |
 | `agent-feature-verifiers.mjs` | The checks of the agent evaluation: right results pass, wrong ones don't. |
 | `upload-refusals.mjs` | Which paths `file_upload` refuses as keys or credentials, and which ordinary files it must not. |
-| `e2e-zoom-number.mjs` | The same two things in a real Firefox: grey boxes and coordinates at page zoom 50 % to 200 %, and typing into number fields. |
+| `e2e-zoom-number.mjs` | For a real Firefox: grey boxes and coordinates at page zoom 50 % to 200 %, and typing into number fields. Written with the fixes after 0.9.1 and not run yet; CI runs it on Linux. |
 | `bidi-connect.mjs` | The real-input (WebDriver BiDi) client against a fake Firefox that allows one session: overlapping connection attempts share one session. No browser needed. |
 | `sandbox-probe.mjs` | Records what happens with a Snap or Flatpak Firefox (does Firefox start the helper, the exact errors). CI runs it, non-blocking. |
 | `bench-actions.mjs` | Median latency of common tool calls. |

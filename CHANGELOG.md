@@ -3,11 +3,11 @@
 ## Unreleased
 
 **Safety**
-- Screenshots, zoom and GIF frames at a page zoom other than 100% had another size than Foxwright said, so the grey boxes over shown passwords, card numbers, one-time codes and frames from unapproved sites were drawn in the wrong place, and a click on a coordinate read off the image landed elsewhere. Foxwright now accounts for the page zoom and checks the size of the image it gets. Clicks by ref or by a coordinate from `find` were not affected.
-- A screenshot taken while an embedded frame from an unapproved site was moving (late layout, a sliding ad) greyed out only the place it had before. Foxwright now measures these frames after the capture too, tries once more if they moved, and otherwise gives an error instead of an image, as it already did for password fields.
-- More files are refused for upload: Claude Code's `~/.claude.json`, `mcp.json` and the like (they hold API keys), `prod.env` and `.envrc`, PuTTY keys, Java keystores, Google Cloud and GitHub CLI credentials on Windows, Firefox's newer profile folder on Linux, and Vivaldi, Arc, Opera and the beta channels of Chrome and Edge. The README no longer says key and credential files are "always" refused: it is a list, and no list is complete.
-- Stop now also ends two things it missed with simulated input: `form_input` waiting for a dropdown's option to appear no longer chooses it afterwards, and a drag is let go without dropping.
-- With "Ask before sending, buying or deleting" on, three ways to press a button without the question are closed (real input only): typing text with a space while the button has focus, characters that WebDriver reads as keys such as Enter, and a drag that starts and ends on the button.
+- Screenshots, zoom and GIF frames at a page zoom other than 100% had another size than Foxwright said, so the grey boxes over shown passwords, card numbers, one-time codes and frames from unapproved sites were drawn in the wrong place, and a click on a coordinate read off the image landed elsewhere. Foxwright now accounts for the page zoom and checks the size of the image it gets. Clicks by ref or by a coordinate from `find` were not affected. (Found in Firefox's source and tested against a stand-in for Firefox; not yet run in a real one.)
+- A screenshot taken while an embedded frame from an unapproved site was moving (late layout, a sliding ad) greyed out only the place it had before. Foxwright now measures these frames after the capture too, tries once more if one in or near the picture moved, and otherwise gives an error instead of an image, as it already did for password fields.
+- More files are refused for upload: Claude Code's `~/.claude.json`, `mcp.json` and the like (they hold API keys), `prod.env` and `.envrc`, PuTTY keys, Java keystores, Google Cloud and GitHub CLI credentials on Windows, Firefox's newer profile folder on Linux, Google service-account keys (under any name) and OAuth client files, Apple `.p8` keys, `kubeconfig`, and the profiles of Vivaldi, Arc (macOS), Opera and the test channels of Chrome and Edge. Keynote presentations (`.key`), public keys outside `~/.ssh` (`.pub`) and `.env.example` are no longer refused. The README no longer says key and credential files are "always" refused: it is a list, and no list is complete.
+- Stop now also ends two things it missed with simulated input: `form_input` waiting for a dropdown's option to appear no longer chooses it afterwards, and a drag is let go without dropping. A command that was waiting for the one before it to stop is stopped too.
+- With "Ask before sending, buying or deleting" on, three ways to press a button without the question are closed (real input only): typing text with a space while the button has focus, characters that WebDriver reads as keys such as Enter, and a drag that starts and ends on the button. With simulated input, typing right after a click asked about what had focus before the page moved it to a chat box, so a line break could send without the question; that is closed too. The last two of the three need the new helper as well: run `npx foxwright-firefox@latest setup` and restart your AI app.
 
 **Fixed**
 - `read_network_requests` listed the address of the page a tab had just moved to (which can carry a sign-in token) if the tab left the approved site while the permission window was open. It now stops and says so, and never lists pages from sites you haven't approved.
@@ -15,19 +15,26 @@
 - When a page took longer than 30 seconds for typing, a drag or `form_input`, Foxwright reported a bare timeout while the page went on typing, also beside the next command. It now stops the input and says that part of it may have been done.
 - When the AI client gives up on a `wait`, the wait ends at once instead of holding the tab until its own time limit.
 - A console or network read running beside an action no longer makes Foxwright lose track of the action, which could let it go on after Stop and Resume, or after the AI client had cancelled it.
-- Simulated typing into number fields dropped or misplaced characters: `19.99` became `99`, `1.5` became `5`, `-5` became `5`, and `10` typed over a selected `1` became `110`. Foxwright took "the field's value didn't change" to mean Firefox had not typed, and typed again. It now goes by the edit events. The same mistake could double the text in code editors that empty a hidden text area as you type.
+- Simulated typing into number fields dropped or misplaced characters: `19.99` became `99`, `1.5` became `5`, `-5` became `5`, and `10` typed over a selected `1` became `110`. Foxwright took "the field's value didn't change" to mean Firefox had not typed, and typed again. It now goes by the edit events, also in rich-text boxes that Firefox edits itself. (Tested against a model of Firefox's number field, not yet in a real Firefox.) The same mistake could double the text in code editors that empty a hidden text area as you type.
 - Simulated typing no longer goes past a field's `maxlength`, and `form_input` says when a value was cut short by it.
-- A line break in typed text presses Enter at any length. In texts over 300 characters it was inserted as part of the text (and dropped by single-line fields).
-- With simulated input, Space presses a focused button and ticks a checkbox (it scrolled the page), and Enter no longer presses a custom button (`role=button`, a menu item) twice.
+- Simulated typing of more than 300 characters inserts the text as one piece, so its line breaks don't press Enter (and a single-line field drops them). It did so before without saying it; now the result says so.
+- `form_input` with several lines in a message or comment box uses Shift+Enter between them; plain Enter sent each line as its own message.
+- With simulated input, Space presses a focused button and ticks a checkbox (it scrolled the page), and Enter no longer presses a custom button (`role=button`, a menu item) twice. The result says that Enter works on such a button only if the page handles the key.
 - With simulated input, hovering reaches menus that open on the `mouseenter` of the element around the link.
 - `form_input` refuses disabled controls, and a date, time or number the field can't read (naming the format it needs) instead of emptying the field. An empty value clears a searchable list instead of choosing its first option.
 - A page whose text says "Using tab 7" or "Created tab 7" could send later calls without a `tabId` to that tab.
 - `browser_batch` returns one block of text per step, so a page's text can't pass for the result of the next step.
-- The tools that only read (`read_page`, `find`, `get_page_text`, the console and network lists, `list_connected_browsers`) are marked as read-only for the AI client.
+- The tools that only read (`read_page`, `find`, `get_page_text`, `list_connected_browsers`) are marked as read-only for the AI client. Some apps don't ask before they run such tools.
 - `setup` keeps the file permissions of Claude Desktop's settings (a private file became readable by other users of the computer), and mentions the old name Zenko only to people who had it.
 - A PDF with a string of millions of characters no longer blocks the extension (and Stop) for 2 to 3 seconds while its text is read.
 - Large uploads no longer keep the helper busy for seconds.
 - The `ws` library is updated to 8.23.4 (security fixes).
+
+**Docs, tests and CI**
+- README: the 0.8.0 agent evaluation (175 runs, three agents), a corrected comparison with other Firefox tools, what clicking a link to a new site does, and login forms that put the password in the address.
+- Seven checks of the agent evaluation accepted wrong results; they are tightened, with negative controls.
+- New browser-free suites for typing, keys, drags, `form_input`, screenshots at page zoom, Stop, the network list and refused uploads, and a browser suite for page zoom and number fields (`e2e-zoom-number`).
+- `npm run typecheck` checks the page script's types; CI runs it, and the release workflow runs it and the browser-free suites before publishing.
 
 ## 0.9.1 (2026-12-17)
 

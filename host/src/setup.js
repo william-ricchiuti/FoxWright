@@ -939,7 +939,7 @@ sometimes days after a helper release (Mozilla reviews each one). An older exten
 ${c.b('Next steps')}
   1. Install the Foxwright extension in Firefox (152+): ${STORE_URL}
      If it's already installed, it finds this helper by itself within a few seconds
-     (or press "Try again" in its toolbar popup). The toolbar fox loses its "!" badge.
+     (or press "Try again" in its toolbar popup). The toolbar icon loses its "!" badge.
 ${clientSteps}
   3. Ask your AI app: "Use Foxwright to open https://example.com and tell me the main heading."
      Firefox asks you to approve the site first.
@@ -1434,7 +1434,7 @@ export async function doctor({ share = false } = {}) {
       bad('Firefox is not running', `Start Firefox. The Foxwright extension starts the helper by itself${!prof.found.length && prof.profiles ? `; if it isn't installed yet, get it from ${STORE_URL}` : ''}.`);
     } else if (enabled.length) {
       bad(`${ff.running ? 'Firefox is running and the' : 'The'} Foxwright extension is enabled (${where(enabled)}), but it isn't connected to the helper`,
-        `Restart Firefox, or toggle the Foxwright extension off and on in about:addons. If the toolbar fox still shows "!", read the end of the helper log: ${logPath()}`);
+        `Restart Firefox, or toggle the Foxwright extension off and on in about:addons. If the toolbar icon still shows "!", read the end of the helper log: ${logPath()}`);
     } else if (disabled.length) {
       bad(`The Foxwright extension is installed but disabled (${where(disabled)})`, 'Enable Foxwright in Firefox: about:addons → Extensions → Foxwright.');
     } else if (prof.profiles) {

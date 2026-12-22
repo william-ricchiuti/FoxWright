@@ -40,22 +40,23 @@ Foxwright is a Firefox extension plus a small helper program. The helper gives y
 
 ## Why this exists
 
-Chrome extensions can call Chrome's DevTools protocol (`chrome.debugger`). That's how Claude in Chrome gets a page outline and real mouse and keyboard input. Firefox extensions have no equivalent API ([bug 1316741](https://bugzilla.mozilla.org/show_bug.cgi?id=1316741)). Several projects now connect AI agents to Firefox, each with different trade-offs. This is how they compare as of November 2026 (not rechecked for 0.9.1), based on each project's own code and README:
+Chrome extensions can call Chrome's DevTools protocol (`chrome.debugger`). That's how Claude in Chrome gets a page outline and real mouse and keyboard input. Firefox extensions have no equivalent API ([bug 1316741](https://bugzilla.mozilla.org/show_bug.cgi?id=1316741)). Several projects now connect AI agents to Firefox, each with different trade-offs. This is how they compare as of November 2026, based on each project's own code and README (the rows for Mozilla's server, FoxMCP and Claudezilla were checked again on 22 December 2026):
 
 | | Your real profile (logins, extensions)? | Page outline for the AI | Input that React/Vue/editors accept | Security |
 |---|---|---|---|---|
 | Playwright MCP (with Firefox) | no: uses its own browser profile (its "attach to your browser" extension is Chrome/Edge only) | full accessibility snapshot | real (Playwright) | local process |
-| mozilla/firefox-devtools-mcp | only after restarting Firefox (or a second profile) with `--marionette --remote-debugging-port` | JS tree walk, roles from `role=` only | real (WebDriver) | debugging port open while in use |
+| Mozilla's Firefox MCP (`@mozilla/firefox-mcp`, formerly firefox-devtools-mcp) | with `--connect-existing`, after restarting Firefox with `--marionette --remote-debugging-port`; its README also says "Never run the server against your regular profile" | JS tree walk, roles from `role=` only | real (WebDriver) | debugging port open while in use |
 | Blueprint MCP (Firefox) | yes | its store listing says the snapshot isn't available in Firefox | appends to `.value` (React ignores it) | local WebSocket |
 | ClaudeCodeBrowser | yes | screenshots / raw DOM | basic DOM events | HTTP server on localhost; API key in the current code, none in the store version; polls twice a second |
-| FoxMCP | yes | run-a-script only, no page outline | none (scripts only) | local WebSocket, no caller authentication |
+| FoxMCP | yes, several profiles at once | run-a-script only, no page outline | none (scripts only) | local WebSocket, no caller authentication |
+| Claudezilla | yes | accessibility snapshot ("screen reader view") | click and type by element; its README doesn't say which kind of events | Unix socket or Windows named pipe, no open port; optional list of allowed domains |
 | browser-control-mcp, FireMCP | yes | read-only (FireMCP can also open, close and group tabs) | none (by design) | shared secret, per-site consent |
 | Foxhand | yes | its README: a snapshot that finds div buttons, closed shadow DOM and cross-site iframes | its README: "typing sends real key presses" | helper on localhost with a 256-bit bearer token; a visible AI cursor that says what it's doing; 45 tools incl. bookmarks, history, cookies |
 | FoxPilot | yes (also Chrome/Edge) | accessibility snapshot with stable ids | click, type, fill in an opt-in "Automation Mode" | loopback connection, per-domain consent, audit log of tool calls |
 | kitsune (junyeong-nero; Python, unrelated to this project) | yes, in background tabs; your own tabs are read-only until you approve | Playwright MCP's tool names and snapshot | not stated in its README | local bridge with a token; read / draft / act modes |
 | **Foxwright** | **yes** | full accessibility outline (roles, names, states, values, refs), iframes included | synthetic events tuned per framework; **real input automatically** when Firefox runs with remote debugging | owner-only socket, no open port; per-site approval in an extension-owned window |
 
-If you don't need your own logged-in browser, Playwright MCP is a solid choice. Among the tools that use your own Firefox, Foxwright's differences are tool names and arguments modeled on Claude in Chrome's, real input through WebDriver BiDi when you turn it on, no TCP port at all in the default mode, several Firefox profiles at once, and a published real-agent evaluation (below).
+If you don't need your own logged-in browser, Playwright MCP is a solid choice. Among the tools that use your own Firefox, Foxwright's differences are approval for each site in a window that neither the page nor the agent can press, tool names and arguments modeled on Claude in Chrome's, real input through WebDriver BiDi when you turn it on, and a published real-agent evaluation (below). It also opens no TCP port in the default mode (like Claudezilla) and works with several Firefox profiles at once (like FoxMCP).
 
 How Foxwright fills the gaps:
 
@@ -69,9 +70,23 @@ How Foxwright fills the gaps:
 
 ## Does it actually work?
 
-Claude Code was given 17 everyday browser tasks and allowed to use only Foxwright's tools. Each result was then checked in the browser by an independent verifier, not taken from the agent's word. The tasks were logins, a full shop checkout, React forms, custom dropdowns, drag-and-drop, a JavaScript confirm dialog, drawing on a canvas, a rich-text editor, file upload, research across two tabs, a site's own search, looking facts up on Wikipedia, Hacker News and gov.uk, and a local three-step sign-up form with validation errors.
+AI agents were given everyday browser tasks and allowed to use only Foxwright's tools. Each result was then checked in the browser by a separate program, not taken from the agent's word.
 
-Results from 2026-11-08 (macOS, Firefox 158, Claude Opus 5.5), one run per task, with every site pre-approved. These runs predate 0.9.0 and haven't been repeated since. The reports don't record the Foxwright version; git shows they were committed with the 0.4.0 release:
+The largest round ran on 2026-11-16 and 17 with version 0.8.0: 25 tasks, two or three runs each, the add-ons store build in the default input mode, sites approved in advance.
+
+| Agent and model | Runs passed | Median time | Median tool calls |
+|---|---|---|---|
+| Codex CLI, its default model | **50/50** (6 of them on a second try: the model was "at capacity" and never started) | 32 s | 6 |
+| OpenCode, DeepSeek flash | **74/75** | 19 s | 6 |
+| Qwen Code, DeepSeek flash | **48/50** | 18 s | 7 |
+
+All three failures were in one task, comparing two products (`compare-tabs`), where the DeepSeek model pressed "Add to basket" while it was only asked to compare. After a change to the tool descriptions, 58 more runs of the affected tasks gave 52 passes; the six failures were all `compare-tabs` again. Claude wasn't part of this round, and no agent has been run on 0.8.2 or later. [Full report, with every run](docs/evaluations/0.8.1/README.md).
+
+### Claude, and the first 17 tasks
+
+The first 17 tasks were logins, a full shop checkout, React forms, custom dropdowns, drag-and-drop, a JavaScript confirm dialog, drawing on a canvas, a rich-text editor, file upload, research across two tabs, a site's own search, looking facts up on Wikipedia, Hacker News and gov.uk, and a local three-step sign-up form with validation errors.
+
+Claude Code's results from 2026-11-08 (macOS, Firefox 158, Claude Opus 5.5), one run per task, with every site pre-approved. Claude hasn't been run again since. The reports don't record the Foxwright version; git shows they were committed with the 0.4.0 release:
 
 | Input mode | Tasks completed | Median time | Median tool calls | Cost for all 17 |
 |---|---|---|---|---|
@@ -90,13 +105,13 @@ So Foxwright's tools aren't tied to Claude: models from other vendors used them 
 
 Version 0.3.0 scored 16/16 on the first 16 tasks with looser checks ($1.57 and $1.58; the model wasn't recorded then). The very first version scored 14/16. The agent's own transcripts drove the fixes: multi-step batching, text search within a page, a `form_input` that handles custom dropdowns, word selection on double-click, and more forgiving arguments. Full reports: [synthetic](docs/agent-eval-synthetic.md), [trusted](docs/agent-eval-trusted.md).
 
-These numbers are a useful signal, not a guarantee: one run per task, demo sites rather than your logged-in accounts, and no permission prompts. The checks are strict (for example, the editor task checks that only "Foxwright" is bold, and the search task that the agent really used the site's search). The evaluation can also run with permission prompts on (`--ask`) and repeat tasks (`--repeat N`). Run it yourself with `node test/agent-eval.mjs`. It needs the `claude` CLI; the cost depends on the model (about $4 per run with Opus 5.5, which on a Claude subscription counts against its usage limits).
+These numbers are a useful signal, not a guarantee: one run per task for the first 17, demo sites rather than your logged-in accounts, and no permission prompts. The checks look at what the page ended up with, for example that only the word "Kitsune" is bold in the editor task. Seven of the 17 were loose when these runs were made (the shop task didn't check the name on the order, the passport task accepted any price); they have been tightened since, and the runs haven't been repeated. The reports keep only the start of each answer; nothing in them suggests a wrong pass, but they can't rule one out. The evaluation can also run with permission prompts on (`--ask`) and repeat tasks (`--repeat N`). Run it yourself with `node test/agent-eval.mjs`. It needs the `claude` CLI; the cost depends on the model (about $4 per run with Opus 5.5, which on a Claude subscription counts against its usage limits).
 
 ## Install
 
 You need Firefox 152 or newer (153 ESR works) and Node.js 20 or newer.
 
-> **Linux (Ubuntu):** Ubuntu's built-in Firefox is a Snap. Snap and Flatpak Firefox run in a sandbox that usually can't start the helper, so the setup page stays at "Helper not found" and the toolbar fox keeps its `!` badge. Check with `snap list firefox` or `flatpak list | grep -i firefox`. If either lists Firefox, install Firefox from [Mozilla's .deb repository or tarball](https://support.mozilla.org/kb/install-firefox-linux) and add Foxwright to that one (Firefox Sync can bring your bookmarks and passwords). `setup` and `doctor` both warn when they see a Snap or Flatpak Firefox. Setup also registers the helper with LibreWolf, Waterfox and Floorp when it finds them.
+> **Linux (Ubuntu):** Ubuntu's built-in Firefox is a Snap. Snap and Flatpak Firefox run in a sandbox that usually can't start the helper, so the setup page stays at "Helper not found" and the toolbar icon keeps its `!` badge. Check with `snap list firefox` or `flatpak list | grep -i firefox`. If either lists Firefox, install Firefox from [Mozilla's .deb repository or tarball](https://support.mozilla.org/kb/install-firefox-linux) and add Foxwright to that one (Firefox Sync can bring your bookmarks and passwords). `setup` and `doctor` both warn when they see a Snap or Flatpak Firefox. Setup also registers the helper with LibreWolf, Waterfox and Floorp when it finds them.
 
 Run this to register the helper with Firefox and add the MCP server to both Claude apps. Use either flag on its own if you only use one of them, or neither for other apps.
 
@@ -153,7 +168,7 @@ Foxwright picks it up automatically. `tabs_context_mcp` reports `Input mode: tru
 - Any program on your computer can then control Firefox through that port, with no password. Only use it on a machine you trust, and don't leave it on all the time.
 - Foxwright sends keystrokes (which can include text you gave the agent for a form) to whatever answers on that port. It checks that the answer comes from Firefox, but another local program could still take the port first if Firefox isn't using it. To use a different port, start Firefox with `--remote-debugging-port=N` and set `FOXWRIGHT_BIDI_PORT=N` for the MCP server.
 - Firefox shows a striped address bar and a robot icon while it's on.
-- Pages can tell the browser is being automated: Firefox sets `navigator.webdriver` to `true` whenever remote debugging is on. On your Mac, Google showed its "unusual traffic" check in this mode but not in the default mode. Foxwright deliberately doesn't hide this.
+- Pages can tell the browser is being automated: Firefox sets `navigator.webdriver` to `true` whenever remote debugging is on. On the author's Mac, Google showed its "unusual traffic" check in this mode but not in the default mode. Foxwright deliberately doesn't hide this.
 - At startup, Firefox applies a few "automation" preferences, such as turning off update checks. Set `remote.prefs.recommended` to `false` in `about:config` to stop that.
 
 Without it, Foxwright works on most sites. The things that need real input are listed under [Limitations](#limitations).
@@ -232,6 +247,7 @@ Also:
 - **Bot checks and CAPTCHAs.** A real-site test observed Google's unusual-traffic check in trusted mode on a home connection; another run observed Google's check from a data-center IP. The Mac real-site run also saw an Amazon CAPTCHA in trusted mode. Remote debugging makes `navigator.webdriver` true, so trusted input can trigger or fail to avoid bot checks. It is not a CAPTCHA bypass. If a site presents a CAPTCHA or bot check, pause and solve it yourself; don't ask the agent to evade it. See [TESTING.md](docs/TESTING.md) for the recorded test results.
 - **Real-input mode is selective.** Start with the default synthetic mode for ordinary browsing. Turn on WebDriver BiDi only when a specific interaction needs trusted events, such as a site that rejects synthetic input; it can make anti-bot checks more likely. It does not make Google Docs, Gmail, or other logged-in sites verified or guaranteed to work.
 - **Sensitive actions.** For mail and documents, ask the agent to read or draft only, and review its work yourself. Stop before sending, sharing, deleting, or otherwise committing a change unless you have explicitly reviewed and approved that action. The optional send/buy/delete confirmation is a safety net, not a guarantee.
+- **Login forms that put the password in the address.** A few sites send a login form with GET, so the password ends up in the page's address. Foxwright doesn't hide it there: the agent can see it in the tab's address and in the network list.
 - **Several Firefox profiles.** Several can be connected at once. An agent uses the first one that connected unless it picks another (`select_browser`, `switch_browser`). Real input (WebDriver BiDi) only works in the Firefox that was started with remote debugging; in the others, Foxwright uses synthetic input.
 - **Pages extensions can't touch.** Firefox blocks all extensions on `about:` pages, `addons.mozilla.org` and a few Mozilla account pages.
 - **Firefox's JSON and PDF viewers.** Pages shown in these viewers can't be read or screenshotted by extensions. For JSON loaded with GET, `get_page_text` fetches it again; otherwise Foxwright explains the problem and suggests the `devtools.jsonview.enabled` pref.
@@ -247,6 +263,8 @@ Also:
 ```sh
 npm ci && npm ci --prefix host
 npm run build              # extension → dist/store and dist/full, helper/MCP → host/dist/foxwright.mjs
+npm run typecheck          # the page script's types
+npm run test:offline       # the suites that need no browser
 node test/build-fixtures.mjs
 
 # End-to-end tests against a real Firefox. FIREFOX must point at the binary to test with.
