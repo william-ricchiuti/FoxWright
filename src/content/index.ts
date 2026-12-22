@@ -212,7 +212,7 @@ const handlers: Record<string, (args: any) => any> = {
   } : undefined),
   upload: (a) => input.uploadFiles(a),
   refPoint: (a) => {
-    const r = input.refPoint(a);
+    const r: any = input.refPoint(a);
     // Some controls stack a sibling over the part the outline names (a select's placeholder under
     // its input box): a click there goes to the sibling, as it would for a person. Say so, so the
     // click check doesn't call that a miss. An unrelated overlay shares no small parent with it.

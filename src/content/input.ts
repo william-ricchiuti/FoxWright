@@ -108,7 +108,7 @@ function isTextField(el: Element | null): el is HTMLInputElement | HTMLTextAreaE
   return el instanceof HTMLInputElement && TEXT_INPUT_TYPES.has((el.getAttribute('type') || '').toLowerCase());
 }
 
-function isContentEditable(el: Element | null): el is HTMLElement {
+function isContentEditable(el: Element | null): el is HTMLElement & { isContentEditable: true } {
   return !!el && (el as HTMLElement).isContentEditable;
 }
 
@@ -1525,7 +1525,7 @@ export async function formInput(args: { ref: string; value: string | boolean | n
       throw new Error(`${describe(el)} doesn't take ${JSON.stringify(String(v))}; it was not changed. This field needs ${form}.`);
   }
 
-  if (el instanceof HTMLInputElement && !isTextField(el)) {
+  if (!isTextField(el) && el instanceof HTMLInputElement) {
     // date, time, color, range, datetime-local, month, week...
     if (form && el.readOnly) // (readonly means nothing on a range or color input)
       throw new Error(`${describe(el)} is read-only.`);
