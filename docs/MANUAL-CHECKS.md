@@ -7,7 +7,7 @@ Before starting, install the extension (`dist/full` via `about:debugging` → *L
 ## Windows (10/11)
 
 1. `npx foxwright-firefox setup` prints `✓ Registered with Firefox … (+ registry HKCU\Software\Mozilla\NativeMessagingHosts\foxwright)`.
-2. `npx foxwright-firefox doctor` shows no ✗ while Firefox is running with the extension. The toolbar fox has no `!` badge.
+2. `npx foxwright-firefox doctor` shows no ✗ while Firefox is running with the extension. The toolbar icon has no `!` badge.
 3. Ask Claude: *"Use Foxwright to open example.com and read me the heading."* A Foxwright permission window appears; approve it.
 4. **Named pipe.** `%USERPROFILE%\.foxwright\pipe-id` exists, and a second Windows user account can't connect. Optional; needs two accounts.
 5. **Real clicks.** Start Firefox with `"C:\Program Files\Mozilla Firefox\firefox.exe" --remote-debugging-port=9222`. `tabs_context_mcp` says `Input mode: trusted`.
@@ -16,7 +16,7 @@ Before starting, install the extension (`dist/full` via `about:debugging` → *L
 
 - **Mozilla's .deb or tarball Firefox:** same steps as Windows 1–3.
 - **Snap or Flatpak Firefox:** check whether the helper starts at all (setup also writes the Flatpak manifest location). If it doesn't, the README's warning is right; note the distro and Firefox version.
-- **LibreWolf / Waterfox / Floorp:** setup registers the helper with them when they're installed. Check the toolbar fox loses its `!` badge.
+- **LibreWolf / Waterfox / Floorp:** setup registers the helper with them when they're installed. Check the toolbar icon loses its `!` badge.
 
 ## Sites you're logged into (your real profile)
 

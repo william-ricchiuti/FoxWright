@@ -29,11 +29,13 @@
     "screenshots": "node scripts/amo-screenshots.mjs",
     "demo-gif": "node scripts/demo-gif.mjs",
     "amo-listing": "node scripts/amo-listing.mjs",
+    "typecheck": "tsc -p .",
     "version:check": "node scripts/version.mjs check"
   },
   "devDependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",
     "esbuild": "0.28.2",
+    "jsdom": "^26.1.0",
     "prosemirror-example-setup": "^1.2.3",
     "prosemirror-model": "^1.25.12",
     "prosemirror-schema-basic": "^1.2.4",
@@ -41,6 +43,7 @@
     "prosemirror-view": "^1.42.5",
     "react": "^19.3.0",
     "react-dom": "^19.3.0",
+    "typescript": "^6.0.2",
     "web-ext": "10.8.0"
   }
 }

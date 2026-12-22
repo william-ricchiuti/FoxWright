@@ -106,8 +106,7 @@ async function waitFor(tab, cond, timeoutMs) {
   const quietMs = cond.idle ? 300 : 0;
   let lastErr = '';
   for (;;) {
-    if (state.paused)
-      throw new Error(PAUSED_MSG);
+    assertLive(tab.id); // Stop, or the AI client gave up: outside the try, which retries on errors
     const left = deadline - Date.now();
     try {
       await ensureContent(tab.id, 0);
@@ -685,36 +684,89 @@ async function secretFieldRects(tab, hiddenIds) {
 const sameRects = (a, b) => a.length === b.length && a.every((r, i) => ['x', 'y', 'w', 'h'].every(k => Math.abs(r[k] - b[i][k]) <= 2));
 
 /**
- * Capture the tab with unapproved frames and secret fields greyed out. Secret fields are measured
- * before and after the capture and both places are greyed; if they moved, the capture is taken once
- * more, and if they moved again there is no image.
+ * Did the rectangles that matter for this picture stay where they were? One far outside it (half a
+ * picture or more away, like an ad further down the page) may move.
  */
-async function maskedCapture(tab, opts, toImage, mime, quality) {
-  for (let attempt = 0; attempt < 2; attempt++) {
-    const hide = await unapprovedFrameRects(tab);
-    const before = await secretFieldRects(tab, hide.hiddenIds);
-    const raw = await capture(tab, opts);
-    const after = await secretFieldRects(tab, hide.hiddenIds);
-    if (sameRects(before, after)) {
-      const dataUrl = await maskImage(raw, [...hide.rects, ...before, ...after].map(toImage), mime, quality);
-      return { dataUrl, hide, secrets: before.length };
-    }
-  }
-  throw new Error(`Can't take a screenshot of tab ${tab.id} right now: password fields on the page kept moving, so Foxwright couldn't be sure to hide them. Use read_page instead, or try again in a moment.`);
+function heldStill(p, before, after) {
+  const near = r => {
+    const { x, y, w, h } = p.toImage(r);
+    return x < p.w * 1.5 && y < p.h * 1.5 && x + w > -p.w / 2 && y + h > -p.h / 2;
+  };
+  return sameRects(before.filter(near), after.filter(near));
 }
 
-/** Grey out rectangles (image pixels) in a captured image. */
-async function maskImage(dataUrl, rects, mime, quality) {
-  if (!rects.length)
-    return dataUrl;
+/**
+ * The tab's page zoom (1 = 100%). Firefox multiplies captureTab's `scale` by it (ext-tabs-base.js:
+ * drawSnapshot(rect, scale * zoom)), while everything Foxwright measures in the page is CSS px.
+ */
+async function pageZoom(tabId) {
+  const z = await browser.tabs.getZoom(tabId).catch(() => 1);
+  return z > 0 ? z : 1;
+}
+
+/**
+ * Capture the tab with unapproved frames and secret fields greyed out. `plan(viewport)` says what to
+ * capture: { opts, scale, w, h, toImage }, with w x h the size the image must have and toImage the
+ * step from CSS px in the viewport to pixels in it. Both kinds are measured before and after the
+ * capture; if they moved, or the zoom or window size changed meanwhile, the capture is taken once
+ * more, and if that happens again there is no image.
+ */
+async function maskedCapture(tab, plan, mime, quality) {
+  let why = '';
+  for (let attempt = 0; attempt < 2; attempt++) {
+    if (attempt)
+      await new Promise(r => setTimeout(r, 250)); // let the page settle
+    const vp = await viewportOf(tab);
+    const p = plan(vp);
+    const zoomed = await pageZoom(tab.id);
+    const hide = await unapprovedFrameRects(tab);
+    const before = await secretFieldRects(tab, hide.hiddenIds);
+    const raw = await capture(tab, { ...p.opts, scale: p.scale / zoomed });
+    const after = await secretFieldRects(tab, hide.hiddenIds);
+    const hideAfter = await unapprovedFrameRects(tab); // late layout, a sticky or sliding ad
+    const vp2 = await viewportOf(tab);
+    if (!heldStill(p, hide.rects, hideAfter.rects)) {
+      why = 'embedded frames from sites the user hasn\'t approved kept moving, so Foxwright couldn\'t be sure to hide them';
+      continue;
+    }
+    if (!heldStill(p, before, after)) {
+      why = 'password fields on the page kept moving, so Foxwright couldn\'t be sure to hide them';
+      continue;
+    }
+    if (await pageZoom(tab.id) !== zoomed || vp2.width !== vp.width || vp2.height !== vp.height) {
+      why = 'the page zoom or window size kept changing';
+      continue;
+    }
+    const dataUrl = await maskImage(raw, p, [...hide.rects, ...hideAfter.rects, ...before, ...after].map(p.toImage), mime, quality);
+    if (dataUrl)
+      return { dataUrl, hide, secrets: before.length, plan: p };
+    why = 'Firefox returned an image of another shape than the page, so Foxwright couldn\'t tell where things are in it';
+  }
+  throw new Error(`Can't take a screenshot of tab ${tab.id} right now: ${why}. Use read_page instead, or try again in a moment.`);
+}
+
+/**
+ * Grey out rectangles (in pixels of a w x h image) in a captured image, and make sure the image has
+ * that size: the agent's coordinates and the grey boxes both count on it. An image that is evenly
+ * larger or smaller is scaled to it; one with other proportions gives null.
+ */
+async function maskImage(dataUrl, { w: width, h: height }, rects, mime, quality) {
   const raw = atob(dataUrl.slice(dataUrl.indexOf(',') + 1));
   const buf = new Uint8Array(raw.length);
   for (let i = 0; i < raw.length; i++)
     buf[i] = raw.charCodeAt(i);
   const bmp = await createImageBitmap(new Blob([buf], { type: dataUrl.slice(5, dataUrl.indexOf(';')) }));
-  const canvas = new OffscreenCanvas(bmp.width, bmp.height);
+  // Firefox cuts fractions of a pixel, so a pixel or two of difference is normal.
+  const asPlanned = Math.abs(bmp.width - width) <= 2 && Math.abs(bmp.height - height) <= 2;
+  if (!asPlanned) {
+    const kx = bmp.width / width, ky = bmp.height / height;
+    if (Math.abs(kx - ky) > Math.max(kx, ky) * (0.03 + 3 / Math.min(width, height)))
+      return null;
+  } else if (!rects.length)
+    return dataUrl;
+  const canvas = asPlanned ? new OffscreenCanvas(bmp.width, bmp.height) : new OffscreenCanvas(Math.max(1, Math.round(width)), Math.max(1, Math.round(height)));
   const g = canvas.getContext('2d');
-  g.drawImage(bmp, 0, 0);
+  g.drawImage(bmp, 0, 0, canvas.width, canvas.height);
   for (const r of rects) {
     const x = Math.floor(r.x) - 1, y = Math.floor(r.y) - 1, w = Math.ceil(r.w) + 2, h = Math.ceil(r.h) + 2;
     g.save();
@@ -750,10 +802,11 @@ function hiddenNote(origins) {
 }
 
 async function screenshot(tab) {
-  const vp = await viewportOf(tab);
-  const s = scaleFor(vp.width, vp.height);
-  const { dataUrl, hide, secrets } = await maskedCapture(tab, { format: 'jpeg', quality: 80, scale: s }, r => ({ x: r.x * s, y: r.y * s, w: r.w * s, h: r.h * s }), 'image/jpeg', 0.8);
-  const w = Math.round(vp.width * s), h = Math.round(vp.height * s);
+  const { dataUrl, hide, secrets, plan } = await maskedCapture(tab, (vp) => {
+    const s = scaleFor(vp.width, vp.height);
+    return { opts: { format: 'jpeg', quality: 80 }, scale: s, w: vp.width * s, h: vp.height * s, toImage: r => ({ x: r.x * s, y: r.y * s, w: r.w * s, h: r.h * s }) };
+  }, 'image/jpeg', 0.8);
+  const w = Math.round(plan.w), h = Math.round(plan.h);
   return {
     content: [
       { type: 'text', text: `Screenshot of tab ${tab.id} (${w}x${h}). Use coordinates in this image's pixel grid for clicks.${hiddenNote(hide.origins)}${secretNote(secrets)}` },
@@ -766,17 +819,21 @@ async function screenshot(tab) {
 async function zoom(tab, region, scaleArg) {
   if (!Array.isArray(region) || region.length !== 4)
     throw new Error('zoom requires region: [x0, y0, x1, y1] in screenshot coordinates.');
-  const vp = await viewportOf(tab);
-  const s = scaleFor(vp.width, vp.height);
-  const [x0, y0, x1, y1] = region.map(v => v / s);
-  // captureTab's rect is relative to the document, not the viewport.
-  const rect = { x: Math.min(x0, x1) + (vp.scrollX || 0), y: Math.min(y0, y1) + (vp.scrollY || 0), width: Math.abs(x1 - x0), height: Math.abs(y1 - y0) };
-  if (rect.width < 1 || rect.height < 1)
-    throw new Error('zoom region is empty.');
-  const target = 1024 * (typeof scaleArg === 'number' ? Math.max(0.1, Math.min(1, scaleArg)) : 1);
-  const z = Math.min((vp.dpr || 1) * 2, target / Math.max(rect.width, rect.height));
-  // Mask rectangles are in viewport pixels; the captured region starts at rect.x/y in the document.
-  const { dataUrl, hide, secrets } = await maskedCapture(tab, { format: 'png', rect, scale: z }, r => ({ x: (r.x + (vp.scrollX || 0) - rect.x) * z, y: (r.y + (vp.scrollY || 0) - rect.y) * z, w: r.w * z, h: r.h * z }), 'image/png');
+  const { dataUrl, hide, secrets } = await maskedCapture(tab, (vp) => {
+    const s = scaleFor(vp.width, vp.height);
+    const [x0, y0, x1, y1] = region.map(v => v / s);
+    // captureTab's rect is relative to the document, not the viewport. Whole CSS px: Firefox rounds
+    // the rect outwards itself, which would shift the image under the grey boxes.
+    const sx = vp.scrollX || 0, sy = vp.scrollY || 0;
+    const x = Math.floor(Math.min(x0, x1) + sx), y = Math.floor(Math.min(y0, y1) + sy);
+    if (Math.abs(x1 - x0) < 1 || Math.abs(y1 - y0) < 1)
+      throw new Error('zoom region is empty.');
+    const rect = { x, y, width: Math.ceil(Math.max(x0, x1) + sx) - x, height: Math.ceil(Math.max(y0, y1) + sy) - y };
+    const target = 1024 * (typeof scaleArg === 'number' ? Math.max(0.1, Math.min(1, scaleArg)) : 1);
+    const z = Math.min((vp.dpr || 1) * 2, target / Math.max(rect.width, rect.height));
+    // Mask rectangles are in viewport pixels; the captured region starts at rect.x/y in the document.
+    return { opts: { format: 'png', rect }, scale: z, w: rect.width * z, h: rect.height * z, toImage: r => ({ x: (r.x + sx - rect.x) * z, y: (r.y + sy - rect.y) * z, w: r.w * z, h: r.h * z }) };
+  }, 'image/png');
   return {
     content: [
       { type: 'text', text: `Zoomed view of region (${region.join(', ')}). Keep using full-screenshot coordinates for clicks.${hiddenNote(hide.origins)}${secretNote(secrets)}` },
@@ -1680,23 +1737,22 @@ export const tools = {
   async read_network_requests(args) {
     const tab = await requireTab(args.tabId);
     await ensurePermission(tab);
+    // The tab can move to another site while the permission window is open (a sign-in redirect):
+    // its addresses can carry tokens, and the answer was about the site before.
+    const now = originOf((await requireTab(tab.id)).url);
+    if (now !== originOf(tab.url))
+      throw new Error(`Tab ${tab.id} moved from ${originOf(tab.url) || tab.url} to ${now || 'another page'} before Foxwright could list its requests. Call the tool again (it asks the user if the new site isn't approved).`);
     let list = netLog.get(tab.id) || [];
-    // Embedded frames from sites the user hasn't approved stay hidden here too: neither the
-    // frame's own address nor what it loads is listed.
+    // Pages and embedded frames from sites the user hasn't approved stay hidden here too: neither
+    // their own address nor what they load is listed.
     const total = list.length;
     list = list.filter((r) => {
-      if (r.type === 'sub_frame') {
-        const o = originOf(r.url);
-        return !!o && isAllowed(o, tab.id);
-      }
-      if (r.frameId) {
-        const o = originOf(r.doc || '');
-        return !!o && isAllowed(o, tab.id);
-      }
-      return true;
+      const o = originOf(r.type === 'sub_frame' || r.type === 'main_frame' ? r.url : r.doc || '');
+      return o ? isAllowed(o, tab.id) : !r.frameId && r.type !== 'sub_frame';
     });
     const hiddenCount = total - list.length;
-    const hiddenLine = hiddenCount ? `\n(${hiddenCount} request${hiddenCount > 1 ? 's' : ''} from embedded frames the user hasn't approved ${hiddenCount > 1 ? 'are' : 'is'} not shown.)` : '';
+    const hiddenLine = hiddenCount ? `\n(${hiddenCount} request${hiddenCount > 1 ? 's' : ''} from pages or embedded frames the user hasn't approved ${hiddenCount > 1 ? 'are' : 'is'} not shown.)` : '';
+    const recorded = list.length;
     if (args.urlPattern)
       list = list.filter(r => r.url.includes(args.urlPattern));
     const limit = args.limit || 100;
@@ -1704,8 +1760,9 @@ export const tools = {
     if (args.clear)
       netLog.set(tab.id, []);
     if (!shown.length)
-      return text('No network requests recorded for this tab yet. Requests are recorded only while the tab is in the Foxwright group.' + hiddenLine);
-    return text(shown.map(r => `${r.method} ${r.status ?? r.error ?? '…'} ${r.type} ${r.url}`).join('\n') + hiddenLine);
+      return text((recorded ? `None of the ${recorded} recorded request${recorded > 1 ? 's' : ''} has ${JSON.stringify(args.urlPattern)} in its URL.` : 'No network requests recorded for this tab yet. Requests are recorded only while the tab is in the Foxwright group.') + hiddenLine);
+    const cut = shown.length < list.length ? `(The last ${shown.length} of ${list.length} requests; pass limit or urlPattern to see others.)\n` : '';
+    return text(cut + shown.map(r => `${r.method} ${r.status ?? r.error ?? '…'} ${r.type} ${r.url}`).join('\n') + hiddenLine);
   },
 
   async resize_window(args) {
@@ -1757,16 +1814,20 @@ export const tools = {
     // args.action: the trusted action about to be sent there. Hover and scroll only need read access;
     // 'locate' is a lookup (GIF markers); anything else, or none, needs full access to that frame's site.
     const act = !['hover', 'scroll', 'locate'].includes(args.action);
-    const guard = state.confirmActions && CONFIRM_CLICKS.has(args.action);
+    // args.drag_to: where a drag that starts here ends (its end point is looked up without it).
+    const dragTo = args.action === 'left_click_drag' && Array.isArray(args.drag_to) ? args.drag_to : null;
+    const guard = state.confirmActions && (CONFIRM_CLICKS.has(args.action) || !!dragTo);
     const tab = await tabForPageTool(args, act ? 'full' : 'read');
-    let p = null;
-    if (args.ref) {
-      const frameId = frameForRef(tab.id, args.ref);
-      p = await sendContent(tab.id, frameId, 'refPoint', { ref: args.ref, guard });
-    } else if (Array.isArray(args.coordinate)) {
+    const find = async () => {
+      if (args.ref)
+        return sendContent(tab.id, frameForRef(tab.id, args.ref), 'refPoint', { ref: args.ref, guard });
+      if (!Array.isArray(args.coordinate))
+        return null;
       const c = await toCss(tab, args.coordinate);
-      p = await sendContent(tab.id, 0, 'locate', { x: c.x, y: c.y, guard });
-    }
+      const drag = dragTo ? { dx: dragTo[0] / c.scale - c.x, dy: dragTo[1] / c.scale - c.y } : undefined;
+      return sendContent(tab.id, 0, 'locate', { x: c.x, y: c.y, guard, drag });
+    };
+    let p = await find();
     if (!p)
       return { data: null };
     let frameId = frameIdFromPrefix(tab.id, p.prefix);
@@ -1778,9 +1839,7 @@ export const tools = {
       await confirmAction(tab, p.conseq, args.action_summary);
       // The confirmation can stay open for minutes: the page may have moved or replaced the target.
       // Locate it again, and click only if it is still what the user confirmed.
-      const again = args.ref
-        ? await sendContent(tab.id, frameForRef(tab.id, args.ref), 'refPoint', { ref: args.ref, guard })
-        : await sendContent(tab.id, 0, 'locate', { x: (await toCss(tab, args.coordinate)).x, y: (await toCss(tab, args.coordinate)).y, guard });
+      const again = await find();
       if (!again || !sameConseq(again.conseq, p.conseq) || frameIdFromPrefix(tab.id, again.prefix) !== frameId)
         throw new Error(`The page changed while the user was confirming "${p.conseq.name || p.conseq.role}", so Foxwright didn't click. Check the page (read_page or a screenshot) and try again.`);
       p = again;

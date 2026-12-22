@@ -30,6 +30,33 @@ async function test(name, fn) {
 }
 const expect = (c, m) => { if (!c) throw new Error(m); };
 
+// ---------- splitting the socket's text into lines ----------
+await test('lines are the same however the text is cut up, and a long one takes no longer per megabyte', async () => {
+  const { lineSplitter } = await import(path.join(root, 'host/src/lines.js'));
+  const all = 'one\n\n  \ntwo é😀\nthree' + 'x'.repeat(50) + '\nlast, unfinished';
+  for (let size = 1; size <= all.length; size++) {
+    const s = lineSplitter(), got = [];
+    for (let i = 0; i < all.length; i += size)
+      s.push(all.slice(i, i + size), l => { got.push(l); });
+    expect(got.join('|') === `one|two é😀|three${'x'.repeat(50)}` && s.length === 16, `pieces of ${size}: ${JSON.stringify(got)}, ${s.length} left`);
+  }
+  const stop = lineSplitter(), seen = [];
+  stop.push('a\nb\nc\n', (l) => { seen.push(l); return l !== 'b'; });
+  expect(seen.join() === 'a,b', `went on after false: ${seen}`);
+  const time = (mb) => {
+    const s = lineSplitter(), piece = 'y'.repeat(65536), t0 = performance.now();
+    let n = 0;
+    for (let i = 0; i < mb * 16; i++)
+      s.push(piece, () => {});
+    s.push('\n', (l) => { n = l.length; });
+    expect(n === mb * 1048576, `${n} characters`);
+    return performance.now() - t0;
+  };
+  time(4);
+  const ms = time(32); // 32 MB: the largest upload. The old way took seconds.
+  expect(ms < 1000, `32 MB took ${Math.round(ms)} ms`);
+});
+
 // ---------- the real helper, with a fake extension on its stdio ----------
 const helper = spawn(process.execPath, [path.join(root, 'host/src/cli.js'), 'host'], { env: { ...process.env, FOXWRIGHT_HOME: home }, stdio: ['pipe', 'pipe', 'inherit'] });
 const seenByExtension = [];

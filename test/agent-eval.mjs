@@ -527,6 +527,7 @@ async function main() {
             return out;
           },
           prompts: user ? user.log.slice(promptsBefore) : [], // permission windows during this task
+          uploadName: path.basename(uploadFile),
           calls: run.m.calls, // [{ name, input, isError, resultText }] tool calls the agent made, in order
           tabs: async () => tabs,
           texts: async () => {

@@ -161,7 +161,8 @@ function guardFocused(a: any, kind: 'key' | 'type'): any {
   const el = input.deepActiveElement();
   if (isFrameEl(el))
     return null;
-  const c = kind === 'key' ? keysConsequence(a.text, a.repeat, el, hereOrigin()) : typeConsequence(a.text, el, hereOrigin());
+  const text = kind === 'type' && input.typedAsOnePiece(el, String(a.text ?? '')) ? '' : a.text; // presses no Enter
+  const c = kind === 'key' ? keysConsequence(a.text, a.repeat, el, hereOrigin()) : typeConsequence(text, el, hereOrigin());
   return c && !sameConsequence(c, a.approved) ? { needsConfirm: c } : null;
 }
 
@@ -180,7 +181,8 @@ function guardForm(a: any): any {
   let c = null;
   if (combo && typeof a.value !== 'boolean')
     c = optionConsequence(value, hereOrigin()) || typeConsequence(value, el, hereOrigin());
-  // A rich-text editor gets Enter between lines, which sends in a chat or comment box.
+  // A rich-text editor gets Enter between lines (Shift+Enter where it looks like a chat or comment
+  // box; some send on that too, so this asks either way).
   else if ((el as HTMLElement).isContentEditable)
     c = typeConsequence(value, el, hereOrigin());
   else if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement)
@@ -198,7 +200,7 @@ const handlers: Record<string, (args: any) => any> = {
   find: (a) => ({ ...findElements(a.query), viewport: { width: innerWidth, height: innerHeight } }),
   click: (a) => guardClick(a) || input.click(a),
   hover: (a) => input.hover(a),
-  type: (a) => guardFocused(a, 'type') || input.typeText(a),
+  type: (a) => input.typeText(a, () => guardFocused(a, 'type')),
   // On a read-only site, reading keys may not reach a form control that focus moves to part-way.
   key: (a) => guardFocused(a, 'key') || input.pressKeys(a, a.readOnlyKeys ? () => isControl(input.deepActiveElement()) : undefined),
   scroll: (a) => input.scroll(a),
@@ -210,7 +212,7 @@ const handlers: Record<string, (args: any) => any> = {
   } : undefined),
   upload: (a) => input.uploadFiles(a),
   refPoint: (a) => {
-    const r = input.refPoint(a);
+    const r: any = input.refPoint(a);
     // Some controls stack a sibling over the part the outline names (a select's placeholder under
     // its input box): a click there goes to the sibling, as it would for a person. Say so, so the
     // click check doesn't call that a miss. An unrelated overlay shares no small parent with it.
@@ -235,8 +237,12 @@ const handlers: Record<string, (args: any) => any> = {
   },
   locate: (a) => {
     const r = input.locate(a);
-    if (a.guard && !r.forward)
+    if (a.guard && !r.forward) {
       r.conseq = clickConsequence(input.elementAt(a.x, a.y), hereOrigin());
+      // A drag that ends on the same button is a click to Firefox; one that ends elsewhere isn't.
+      if (a.drag && !sameConsequence(r.conseq, clickConsequence(input.elementAt(a.x + a.drag.dx, a.y + a.drag.dy), hereOrigin())))
+        r.conseq = null;
+    }
     return r;
   },
   focusInfo: async (a) => {
@@ -272,6 +278,10 @@ const handlers: Record<string, (args: any) => any> = {
   },
 };
 
+// Settles when every command under way has ended (null: none is).
+let running: Promise<unknown> | null = null;
+let stops = 0; // how many times Stop (or a call's cancellation) has arrived
+
 if (!g.__foxwrightContent) {
   g.__foxwrightContent = true;
   browser.runtime.onMessage.addListener((msg: any) => {
@@ -284,6 +294,7 @@ if (!g.__foxwrightContent) {
     if (msg.expectOrigin && here !== msg.expectOrigin && !opaqueChild)
       return Promise.resolve({ ok: false, error: `This frame is now showing ${here || location.href}, not ${msg.expectOrigin} (it navigated). Call the tool again.` });
     if (msg.cmd === 'cancel') {
+      stops++;
       input.setCancelled(true);
       // Stop (or a call the AI client gave up on): an answer prepared for the next dialog is void too.
       try {
@@ -291,7 +302,6 @@ if (!g.__foxwrightContent) {
       } catch { /* hooks not installed in this frame */ }
       return Promise.resolve({ ok: true, result: true });
     }
-    input.setCancelled(false);
     const h = handlers[msg.cmd];
     if (!h)
       return Promise.resolve({ ok: false, error: `Unknown content command ${msg.cmd}` });
@@ -299,7 +309,11 @@ if (!g.__foxwrightContent) {
     const agentWork = msg.cmd !== 'ping' && msg.cmd !== 'activity';
     if (agentWork)
       hooks().agentUntil = Date.now() + AGENT_WINDOW_MS;
-    return (async () => {
+    const seen = stops;
+    const run = async () => {
+      if (stops !== seen) // Stop came while this command waited for the one before it
+        return { ok: false, error: 'Stopped: the user paused Foxwright.' };
+      input.setCancelled(false);
       try {
         return { ok: true, result: await h(msg.args || {}) };
       } catch (e: any) {
@@ -308,6 +322,15 @@ if (!g.__foxwrightContent) {
         if (agentWork)
           hooks().agentUntil = Date.now() + AGENT_WINDOW_MS;
       }
-    })();
+    };
+    // A cancelled command that is still winding down ends first: clearing its mark now would let it
+    // carry on typing beside this one.
+    const p = running && input.isCancelled() ? Promise.race([running, new Promise(r => setTimeout(r, 3000))]).then(run) : run();
+    const mine: Promise<unknown> = Promise.all([running, p]).then(() => {
+      if (running === mine)
+        running = null;
+    });
+    running = mine;
+    return p;
   });
 }
