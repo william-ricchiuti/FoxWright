@@ -25,6 +25,7 @@
 - `browser_batch` returns one block of text per step, so a page's text can't pass for the result of the next step.
 - The tools that only read (`read_page`, `find`, `get_page_text`, the console and network lists, `list_connected_browsers`) are marked as read-only for the AI client.
 - `setup` keeps the file permissions of Claude Desktop's settings (a private file became readable by other users of the computer), and mentions the old name Zenko only to people who had it.
+- A PDF with a string of millions of characters no longer blocks the extension (and Stop) for 2 to 3 seconds while its text is read.
 - Large uploads no longer keep the helper busy for seconds.
 - The `ws` library is updated to 8.23.4 (security fixes).
 
