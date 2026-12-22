@@ -5,6 +5,10 @@
 **Safety**
 - Screenshots, zoom and GIF frames at a page zoom other than 100% had another size than Foxwright said, so the grey boxes over shown passwords, card numbers, one-time codes and frames from unapproved sites were drawn in the wrong place, and a click on a coordinate read off the image landed elsewhere. Foxwright now accounts for the page zoom and checks the size of the image it gets. Clicks by ref or by a coordinate from `find` were not affected.
 
+**Fixed**
+- Simulated typing into number fields dropped or misplaced characters: `19.99` became `99`, `1.5` became `5`, `-5` became `5`, and `10` typed over a selected `1` became `110`. Foxwright took "the field's value didn't change" to mean Firefox had not typed, and typed again. It now goes by the edit events. The same mistake could double the text in code editors that empty a hidden text area as you type.
+- Simulated typing no longer goes past a field's `maxlength`, and `form_input` says when a value was cut short by it.
+
 ## 0.9.1 (2026-12-17)
 
 Listing metadata only; no change to the extension or the helper's behavior.

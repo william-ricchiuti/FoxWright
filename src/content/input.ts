@@ -498,11 +498,22 @@ export function setValueDirect(el: HTMLInputElement | HTMLTextAreaElement | HTML
 function insertText(el: Element, text: string): boolean {
   if (isTextField(el)) {
     const before = el.value;
+    // Judge the edit by its events, not only by .value: a number field reads "19." as "19" and "-"
+    // as "", an editor may empty its hidden text area once it has taken the text, and typing the
+    // selected character again changes nothing. Inserting once more would corrupt all of those.
+    let edited = false;
+    const onEdit = () => { edited = true; };
+    const events = ['beforeinput', 'input'];
+    for (const t of events)
+      window.addEventListener(t, onEdit, true);
     let ok = false;
     try {
       ok = document.execCommand('insertText', false, text);
-    } catch { ok = false; }
-    if (ok && el.value !== before)
+    } catch { ok = false; } finally {
+      for (const t of events)
+        window.removeEventListener(t, onEdit, true);
+    }
+    if (edited || el.value !== before)
       return true;
     // Fallback: splice value at the selection and notify frameworks.
     let start = before.length, end = before.length;
@@ -510,6 +521,12 @@ function insertText(el: Element, text: string): boolean {
       start = el.selectionStart ?? before.length;
       end = el.selectionEnd ?? before.length;
     } catch { /* number inputs have no selection */ }
+    // A full field takes no more text, as when typing by hand (setting .value would ignore maxlength).
+    const room = el.maxLength >= 0 && el.getAttribute('type') !== 'number' ? Math.max(0, el.maxLength - (before.length - (end - start))) : Infinity;
+    if (text.length > room)
+      text = text.slice(0, room).replace(/[\uD800-\uDBFF]$/, ''); // never half an emoji
+    if (!text || (ok && el instanceof HTMLInputElement && el.type === 'number'))
+      return true;
     const next = before.slice(0, start) + text + before.slice(end);
     el.dispatchEvent(new InputEvent('beforeinput', { bubbles: true, cancelable: true, composed: true, inputType: 'insertText', data: text } as any));
     nativeValueSetter(el).call(el, next);
@@ -1440,6 +1457,11 @@ export async function formInput(args: { ref: string; value: string | boolean | n
         ok = document.execCommand('delete');
       else
         try { ok = document.execCommand('insertText', false, text); } catch { ok = false; }
+      // Longer than the field's maxlength: it keeps what a person could type into it.
+      if (ok && el.maxLength >= 0 && el.value.length < text.length && text.length > el.maxLength && el.value && text.startsWith(el.value)) {
+        el.dispatchEvent(new Event('change', { bubbles: true }));
+        return { target: describe(el), value: valueOf(el), notes: [`The field takes at most ${el.maxLength} characters, so only the first ${el.value.length} of ${text.length} went in.`] };
+      }
       if (!ok || el.value !== text)
         setValueDirect(el, text);
       else
