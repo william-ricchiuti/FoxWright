@@ -68,6 +68,7 @@ export async function fakePage(html, { url = 'https://shop.test/page' } = {}) {
   w.scrollBy = (...a) => { scrolled.push(a); };
   Object.defineProperty(w.HTMLElement.prototype, 'isContentEditable', { get() { return !!this.closest('[contenteditable=""], [contenteditable="true"]'); } });
   Object.defineProperty(w.HTMLElement.prototype, 'innerText', { get() { return this.textContent; }, set(v) { this.textContent = v; } });
+  w.PointerEvent ||= class PointerEvent extends w.MouseEvent {};
   w.DragEvent = class extends w.MouseEvent { constructor(t, o) { super(t, o); this.dataTransfer = o.dataTransfer; } };
   w.DataTransfer = class { constructor() { this.data = {}; } setData(k, v) { this.data[k] = v; } getData(k) { return this.data[k] || ''; } };
   w.browser = { runtime: { getFrameId: () => -1 } };

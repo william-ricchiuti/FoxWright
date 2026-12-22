@@ -988,6 +988,10 @@ export function setCancelled(v: boolean) {
 export function isCancelled() {
   return cancelled;
 }
+function throwIfStopped() {
+  if (cancelled)
+    throw new Error('Stopped: the user paused Foxwright.');
+}
 
 /** Let the page's microtasks/timers run between keystrokes. Editors like Lexical and
  * ProseMirror update their model asynchronously; typing a whole string inside one task
@@ -1227,6 +1231,16 @@ export async function drag(args: { startX: number; startY: number; x: number; y:
       fire(draggable!, new DragEvent('drag', { ...mouseInit(cx, cy, NO_MODS, 0, 1, 0), dataTransfer: dt }));
     }
     await new Promise(r => setTimeout(r, 16));
+    if (cancelled) {
+      // Let go without dropping: no drop event, and the button comes up where it went down.
+      if (dt)
+        fire(draggable!, new DragEvent('dragend', { ...mouseInit(cx, cy, NO_MODS, 0, 0, 0), dataTransfer: dt }));
+      const back = pointerTarget(src.isConnected ? src : document.body);
+      fire(back, new PointerEvent('pointercancel', mouseInit(startX, startY, NO_MODS, 0, 0, 0) as any));
+      fire(back, new MouseEvent('mousemove', mouseInit(startX, startY, NO_MODS, 0, 1, 0)));
+      fire(back, new MouseEvent('mouseup', mouseInit(startX, startY, NO_MODS, 0, 0, 1)));
+      throwIfStopped();
+    }
   }
   end = elementAt(x, y) || document.body;
   if (dt) {
@@ -1282,6 +1296,7 @@ async function pickOption(value: string, combo: Element | null = null, timeoutMs
     if (hit)
       return hit;
     await new Promise(r => setTimeout(r, 100));
+    throwIfStopped(); // the option may only appear after Stop: it must not be chosen then
   }
   return null;
 }
