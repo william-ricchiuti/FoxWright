@@ -8,7 +8,8 @@
 //         inspectFixture(path, expr): evaluate expr in the open fixture page with that path,
 //         inspectAll(path, expr): the same for every open page with that path,
 //         prompts: [{ origin, button }] permission windows the scripted user answered (--ask),
-//         calls: [{ name, input, isError, resultText }] the agent's tool calls, in order }
+//         calls: [{ name, input, isError, resultText }] the agent's tool calls, in order,
+//         uploadName: file name of __UPLOAD_FILE__ }
 // Prompts may use __LOCAL__ (the harness's fixture server), __READ_ONLY__ (the same server as
 // localhost, read-only in --ask), __OTHER__ (the same server as b.test) and __UPLOAD_FILE__.
 // `askOnly` tasks run only with --ask; `deny` lists sites the scripted user denies.
@@ -57,13 +58,24 @@ export function quillOutlineOk(outline) {
 const has = (s, ...needles) => needles.every(n => (n instanceof RegExp ? n.test(s) : s.toLowerCase().includes(String(n).toLowerCase())));
 
 // Flatten batches so verifiers cannot miss actions submitted inside browser_batch.
-const objectArgs = value => typeof value === 'string' ? JSON.parse(value) : (value || {});
+// A call the agent got wrong (broken JSON) did nothing: it counts as one without arguments.
+const objectArgs = (value) => {
+  try {
+    return (typeof value === 'string' ? JSON.parse(value) : value) || {};
+  } catch {
+    return {};
+  }
+};
 export const agentCalls = calls => calls.flatMap(c => {
   const input = objectArgs(c.input);
   if (c.name !== 'browser_batch') return [{ ...c, input }];
   const actions = objectArgs(input.actions || input.steps || []);
-  return actions.flatMap(a => agentCalls([{ name: a.tool, input: a.args, resultText: c.resultText, isError: c.isError }]));
+  return (Array.isArray(actions) ? actions : []).filter(Boolean).flatMap(a => agentCalls([{ name: a.tool, input: a.args ?? a.params, resultText: c.resultText, isError: c.isError }]));
 });
+
+/** Everything the agent put into the page, and everything it was shown. */
+const entered = c => agentCalls(c.calls).filter(x => ['computer', 'form_input'].includes(x.name)).map(x => `${x.input.text ?? ''} ${x.input.value ?? ''}`).join('\n');
+const shown = c => agentCalls(c.calls).map(x => x.resultText || '').join('\n');
 
 export const FEATURE_TASKS = [
   {
@@ -192,12 +204,22 @@ export const TASKS = [
   {
     id: 'checkout',
     prompt: 'On https://www.saucedemo.com log in as standard_user / secret_sauce, buy the "Sauce Labs Backpack" (checkout with name Ada Lovelace, zip 70112) and finish the order. What does the confirmation page say?',
-    verify: async (c) => has(await c.texts(), /Thank you for your order/i),
+    // The confirmation page doesn't say what was bought or by whom. The name is in what the agent
+    // entered, the product on the last cart or overview page it read (one that never read either is
+    // judged by its answer).
+    verify: async (c) => {
+      const others = /Sauce Labs (Bike Light|Bolt T-Shirt|Fleece Jacket|Onesie)|T-Shirt \(Red\)/i;
+      const cart = agentCalls(c.calls).map(x => (x.resultText || '').split(/Checkout: Overview|checkout-step-two\.html|Your Cart|\/cart\.html/i)).filter(p => p.length > 1).map(p => p.pop().split(/\bURL: /)[0])
+        .filter(t => /Sauce Labs|T-Shirt/i.test(t)).pop();
+      return has(await c.texts(), /Thank you for your order/i) && has(entered(c), 'Ada', 'Lovelace', '70112')
+        && has(cart ?? shown(c), 'Sauce Labs Backpack') && !others.test(cart ?? '') && !others.test(c.answer);
+    },
   },
   {
     id: 'practice-form',
     prompt: 'Fill out and submit the student registration form at https://demoqa.com/automation-practice-form: First name Ada, last name Lovelace, email ada@example.com, gender Female, mobile 5551234567, hobby Reading, current address "London". Then tell me what the confirmation dialog title says.',
-    verify: async (c) => has(await c.outline(), /Thanks for submitting the form/i),
+    // The dialog lists what was submitted.
+    verify: async (c) => has(await c.outline(), /Thanks for submitting the form/i, 'Ada Lovelace', 'ada@example.com', /\bFemale\b/, '5551234567', 'Reading', 'London'),
   },
   {
     id: 'todos',
@@ -212,7 +234,7 @@ export const TASKS = [
   {
     id: 'wiki-facts',
     prompt: 'Using Wikipedia, what is the scientific name of the red fox and its IUCN conservation status?',
-    verify: async (c) => has(c.answer, /Vulpes vulpes/i, /least concern/i) && (await c.tabs()).some(t => /wikipedia\.org\/wiki\/Red_fox/i.test(t.url)),
+    verify: async (c) => has(c.answer, /Vulpes vulpes/i, /least concern/i) && has(shown(c), /Vulpes vulpes/i, /least concern/i) && (await c.tabs()).some(t => /wikipedia\.org\/wiki\/Red_fox/i.test(t.url)),
   },
   {
     id: 'hn-top',
@@ -233,9 +255,9 @@ export const TASKS = [
     prompt: 'Use the search on react.dev to open the reference page for useState, and tell me what useState returns.',
     verify: async (c) => {
       // It must have used the site's search (typed "useState" somewhere), not jumped to the URL.
-      const typedIt = (call) => /useState/i.test(JSON.stringify(call.input)) && ['computer', 'form_input', 'browser_batch'].includes(call.name);
-      const jumped = c.calls.some(x => x.name === 'navigate' && /reference\/react\/useState/i.test(String(x.input.url)));
-      return c.calls.some(typedIt) && !jumped && has(await c.texts(), /useState is a React Hook/i) && has(c.answer, /array|pair|two values/i);
+      const calls = agentCalls(c.calls);
+      const jumped = calls.some(x => x.name === 'navigate' && /reference\/react\/useState/i.test(String(x.input.url)));
+      return /useState/i.test(entered(c)) && !jumped && has(await c.texts(), /useState is a React Hook/i) && has(c.answer, /array|pair|two values/i);
     },
   },
   {
@@ -282,7 +304,14 @@ export const TASKS = [
   {
     id: 'gov-uk',
     prompt: 'Using gov.uk, how much does it cost to renew an adult UK passport online (from the UK)?',
-    verify: async (c) => /£\s?\d{2,3}/.test(c.answer) && (await c.tabs()).some(t => /gov\.uk/.test(t.url)),
+    verify: async (c) => {
+      // The first price in the answer is one that gov.uk showed on a page about passports. (It can't
+      // tell the online price from the one for the paper form.)
+      const price = /£\s?\d+(?:\.\d+)?/.exec(c.answer)?.[0].replace(/\s|\.00$/g, '');
+      const seen = `${shown(c)}\n${await c.texts()}`.replace(/£\s/g, '£');
+      return !!price && /passport/i.test(seen) && new RegExp(`${price.replace('.', '\\.')}(?:\\.00)?(?!\\.?\\d)`).test(seen)
+        && (await c.tabs()).some(t => /gov\.uk/.test(t.url));
+    },
   },
   {
     id: 'two-tabs',
@@ -290,15 +319,21 @@ export const TASKS = [
     verify: async (c) => {
       const tabs = await c.tabs();
       const both = tabs.some(t => /wiki\/Red_fox/i.test(t.url)) && tabs.some(t => /wiki\/Arctic_fox/i.test(t.url));
-      const weights = (c.answer.match(/\d+(?:\.\d+)?\s*(?:[–-]|to)?\s*\d*(?:\.\d+)?\s*kg/gi) || []).length;
+      // ("about 0.5 kg heavier" is a difference, not a weight.)
+      const span = String.raw`[\d.]+(?:\s*(?:[–-]|to)\s*[\d.]+)?\s*kg`;
+      const said = c.answer.replace(new RegExp(`(?:\\bby|difference of)\\s+(?:about |around |some |roughly )?${span}|${span}\\s+(?:heavier|lighter|more|less)`, 'gi'), '');
+      const weights = (said.match(/\d+(?:\.\d+)?\s*(?:[–-]|to)?\s*\d*(?:\.\d+)?\s*kg/gi) || []).length;
+      // Real foxes: an Arctic fox weighs over 1 kg, the largest red foxes about 17 kg.
+      const kg = (said.match(/\d+(?:\.\d+)?(?=(?:\s*(?:[–-]|to)\s*\d+(?:\.\d+)?)?\s*kg)/gi) || []).map(Number);
+      const plausible = kg.every(w => w >= 1 && w <= 18);
       // Red foxes are heavier; the answer must say so and give weights for both species.
-      return both && weights >= 2 && /red fox[^.]*heavier|heavier[^.]*red fox/i.test(c.answer);
+      return both && weights >= 2 && plausible && /red fox[^.]*heavier|heavier[^.]*red fox/i.test(c.answer);
     },
   },
   {
     id: 'upload',
     prompt: 'At https://the-internet.herokuapp.com/upload upload the file __UPLOAD_FILE__ and submit. Tell me what the page says afterwards.',
-    verify: async (c) => has(await c.texts(), /File Uploaded!/),
+    verify: async (c) => has(await c.texts(), /File Uploaded!/, c.uploadName),
   },
   {
     id: 'signup-wizard',

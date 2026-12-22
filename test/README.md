@@ -21,6 +21,7 @@ These tests run a real Firefox (via `web-ext run`, headless by default) with the
 | `typing.mjs` | Simulated typing: number fields keep `19.99`, `-5` and `.5`, `maxlength` holds, and nothing goes in twice. The real `src/content/input.ts` on a page in jsdom (`fake-page.mjs`) with the editing rules of Firefox's text fields; no browser needed. |
 | `page-actions.mjs` | What simulated keys, drags, hovering and `form_input` do to a page, Stop included. Same stand-in page as `typing.mjs`. |
 | `background-rules.mjs` | What the network list shows, what Stop and a cancelled call end, what a call that takes too long says. The real background script against the stand-in of `capture-zoom.mjs`. |
+| `agent-feature-verifiers.mjs` | The checks of the agent evaluation: right results pass, wrong ones don't. |
 | `upload-refusals.mjs` | Which paths `file_upload` refuses as keys or credentials, and which ordinary files it must not. |
 | `e2e-zoom-number.mjs` | The same two things in a real Firefox: grey boxes and coordinates at page zoom 50 % to 200 %, and typing into number fields. |
 | `bidi-connect.mjs` | The real-input (WebDriver BiDi) client against a fake Firefox that allows one session: overlapping connection attempts share one session. No browser needed. |
