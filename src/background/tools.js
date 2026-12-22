@@ -1738,23 +1738,22 @@ export const tools = {
   async read_network_requests(args) {
     const tab = await requireTab(args.tabId);
     await ensurePermission(tab);
+    // The tab can move to another site while the permission window is open (a sign-in redirect):
+    // its addresses can carry tokens, and the answer was about the site before.
+    const now = originOf((await requireTab(tab.id)).url);
+    if (now !== originOf(tab.url))
+      throw new Error(`Tab ${tab.id} moved from ${originOf(tab.url) || tab.url} to ${now || 'another page'} before Foxwright could list its requests. Call the tool again (it asks the user if the new site isn't approved).`);
     let list = netLog.get(tab.id) || [];
-    // Embedded frames from sites the user hasn't approved stay hidden here too: neither the
-    // frame's own address nor what it loads is listed.
+    // Pages and embedded frames from sites the user hasn't approved stay hidden here too: neither
+    // their own address nor what they load is listed.
     const total = list.length;
     list = list.filter((r) => {
-      if (r.type === 'sub_frame') {
-        const o = originOf(r.url);
-        return !!o && isAllowed(o, tab.id);
-      }
-      if (r.frameId) {
-        const o = originOf(r.doc || '');
-        return !!o && isAllowed(o, tab.id);
-      }
-      return true;
+      const o = originOf(r.type === 'sub_frame' || r.type === 'main_frame' ? r.url : r.doc || '');
+      return o ? isAllowed(o, tab.id) : !r.frameId && r.type !== 'sub_frame';
     });
     const hiddenCount = total - list.length;
-    const hiddenLine = hiddenCount ? `\n(${hiddenCount} request${hiddenCount > 1 ? 's' : ''} from embedded frames the user hasn't approved ${hiddenCount > 1 ? 'are' : 'is'} not shown.)` : '';
+    const hiddenLine = hiddenCount ? `\n(${hiddenCount} request${hiddenCount > 1 ? 's' : ''} from pages or embedded frames the user hasn't approved ${hiddenCount > 1 ? 'are' : 'is'} not shown.)` : '';
+    const recorded = list.length;
     if (args.urlPattern)
       list = list.filter(r => r.url.includes(args.urlPattern));
     const limit = args.limit || 100;
@@ -1762,8 +1761,9 @@ export const tools = {
     if (args.clear)
       netLog.set(tab.id, []);
     if (!shown.length)
-      return text('No network requests recorded for this tab yet. Requests are recorded only while the tab is in the Foxwright group.' + hiddenLine);
-    return text(shown.map(r => `${r.method} ${r.status ?? r.error ?? '…'} ${r.type} ${r.url}`).join('\n') + hiddenLine);
+      return text((recorded ? `None of the ${recorded} recorded request${recorded > 1 ? 's' : ''} has ${JSON.stringify(args.urlPattern)} in its URL.` : 'No network requests recorded for this tab yet. Requests are recorded only while the tab is in the Foxwright group.') + hiddenLine);
+    const cut = shown.length < list.length ? `(The last ${shown.length} of ${list.length} requests; pass limit or urlPattern to see others.)\n` : '';
+    return text(cut + shown.map(r => `${r.method} ${r.status ?? r.error ?? '…'} ${r.type} ${r.url}`).join('\n') + hiddenLine);
   },
 
   async resize_window(args) {

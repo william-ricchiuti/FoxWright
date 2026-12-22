@@ -9,6 +9,8 @@
 - Stop now also ends two things it missed with simulated input: `form_input` waiting for a dropdown's option to appear no longer chooses it afterwards, and a drag is let go without dropping.
 
 **Fixed**
+- `read_network_requests` listed the address of the page a tab had just moved to (which can carry a sign-in token) if the tab left the approved site while the permission window was open. It now stops and says so, and never lists pages from sites you haven't approved.
+- `read_network_requests` says when it shows only the last 100 requests, and when requests were recorded but none match the filter (it said none were recorded).
 - Simulated typing into number fields dropped or misplaced characters: `19.99` became `99`, `1.5` became `5`, `-5` became `5`, and `10` typed over a selected `1` became `110`. Foxwright took "the field's value didn't change" to mean Firefox had not typed, and typed again. It now goes by the edit events. The same mistake could double the text in code editors that empty a hidden text area as you type.
 - Simulated typing no longer goes past a field's `maxlength`, and `form_input` says when a value was cut short by it.
 
