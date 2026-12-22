@@ -25,10 +25,15 @@ ff.onContent = async (id, m) => {
 // Images are JSON here: their size, and which part of the document they show at which scale.
 let zoomMultiplies = true; // Firefox today (ext-tabs-base.js, drawSnapshot(rect, scale * zoom))
 let onCapture = () => {};
+// Firefox widens a fractional region to whole pixels (WindowGlobalParent.cpp, IntRect::RoundOut).
+const roundOut = ({ x, y, width, height }) => {
+  const l = Math.floor(x), t = Math.floor(y);
+  return { x: l, y: t, width: Math.ceil(x + width) - l, height: Math.ceil(y + height) - t };
+};
 ff.capture = async (id, o) => {
   onCapture();
   const v = css();
-  const r = o.rect || { x: 0, y: page.scrollY, width: v.width, height: v.height };
+  const r = roundOut(o.rect || { x: 0, y: page.scrollY, width: v.width, height: v.height });
   const k = o.scale * (zoomMultiplies ? ff.zoom : 1);
   return `data:image/${o.format};base64,` + btoa(JSON.stringify({ w: Math.trunc(r.width * k), h: Math.trunc(r.height * k), at: { x: r.x, y: r.y }, kx: k, ky: k, grey: [] }));
 };
@@ -96,6 +101,39 @@ await test('an embedded frame from an unapproved site is greyed out at 150%', as
   const { text, img } = await shoot({ action: 'screenshot' });
   expect(/ads\.test/.test(text), text);
   expectCovered(img, page.frame, 'the frame');
+  ff.frames.get(1).pop();
+  page.frame = null;
+});
+
+await test('an unapproved frame that moves during the capture: one more try, then no image', async () => {
+  ff.zoom = 1;
+  page.secrets = [];
+  page.frame = { x: 300, y: 50, w: 200, h: 100 };
+  ff.frames.get(1).push({ frameId: 55, parentFrameId: 0, url: 'https://ads.test/' });
+  let n = 0;
+  onCapture = () => { if (n++ === 0) page.frame.y = 260; }; // the page finishes its layout
+  const { img } = await shoot({ action: 'screenshot' });
+  expect(n === 2, `captured ${n} times`);
+  expectCovered(img, page.frame, 'the frame');
+  onCapture = () => { page.frame.y += 40; }; // an ad that never stands still
+  const r = await ff.call('computer', { tabId: 1, action: 'screenshot' });
+  expect(/embedded frames .* kept moving/.test(r.error), r.error || 'a screenshot was returned');
+  onCapture = () => {};
+  ff.frames.get(1).pop();
+  page.frame = null;
+});
+
+await test('an unapproved frame far below the picture may move, one that comes into it may not', async () => {
+  page.frame = { x: 0, y: 5000, w: 300, h: 250 };
+  ff.frames.get(1).push({ frameId: 55, parentFrameId: 0, url: 'https://ads.test/' });
+  let n = 0;
+  onCapture = () => { n++; page.frame.y -= 30; }; // an ad above it grows
+  await shoot({ action: 'screenshot' });
+  expect(n === 1, `captured ${n} times`);
+  onCapture = () => { page.frame.y = page.frame.y > 720 ? 600 : 5000; };
+  const r = await ff.call('computer', { tabId: 1, action: 'screenshot' });
+  expect(/kept moving/.test(r.error), r.error || 'a screenshot was returned');
+  onCapture = () => {};
   ff.frames.get(1).pop();
   page.frame = null;
 });

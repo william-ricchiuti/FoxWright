@@ -685,6 +685,18 @@ async function secretFieldRects(tab, hiddenIds) {
 const sameRects = (a, b) => a.length === b.length && a.every((r, i) => ['x', 'y', 'w', 'h'].every(k => Math.abs(r[k] - b[i][k]) <= 2));
 
 /**
+ * Did the rectangles that matter for this picture stay where they were? One far outside it (half a
+ * picture or more away, like an ad further down the page) may move.
+ */
+function heldStill(p, before, after) {
+  const near = r => {
+    const { x, y, w, h } = p.toImage(r);
+    return x < p.w * 1.5 && y < p.h * 1.5 && x + w > -p.w / 2 && y + h > -p.h / 2;
+  };
+  return sameRects(before.filter(near), after.filter(near));
+}
+
+/**
  * The tab's page zoom (1 = 100%). Firefox multiplies captureTab's `scale` by it (ext-tabs-base.js:
  * drawSnapshot(rect, scale * zoom)), while everything Foxwright measures in the page is CSS px.
  */
@@ -696,13 +708,15 @@ async function pageZoom(tabId) {
 /**
  * Capture the tab with unapproved frames and secret fields greyed out. `plan(viewport)` says what to
  * capture: { opts, scale, w, h, toImage }, with w x h the size the image must have and toImage the
- * step from CSS px in the viewport to pixels in it. Secret fields are measured before and after the
- * capture and both places are greyed; if they moved, or the zoom or window size changed meanwhile,
- * the capture is taken once more, and if that happens again there is no image.
+ * step from CSS px in the viewport to pixels in it. Both kinds are measured before and after the
+ * capture; if they moved, or the zoom or window size changed meanwhile, the capture is taken once
+ * more, and if that happens again there is no image.
  */
 async function maskedCapture(tab, plan, mime, quality) {
   let why = '';
   for (let attempt = 0; attempt < 2; attempt++) {
+    if (attempt)
+      await new Promise(r => setTimeout(r, 250)); // let the page settle
     const vp = await viewportOf(tab);
     const p = plan(vp);
     const zoomed = await pageZoom(tab.id);
@@ -710,8 +724,13 @@ async function maskedCapture(tab, plan, mime, quality) {
     const before = await secretFieldRects(tab, hide.hiddenIds);
     const raw = await capture(tab, { ...p.opts, scale: p.scale / zoomed });
     const after = await secretFieldRects(tab, hide.hiddenIds);
+    const hideAfter = await unapprovedFrameRects(tab); // late layout, a sticky or sliding ad
     const vp2 = await viewportOf(tab);
-    if (!sameRects(before, after)) {
+    if (!heldStill(p, hide.rects, hideAfter.rects)) {
+      why = 'embedded frames from sites the user hasn\'t approved kept moving, so Foxwright couldn\'t be sure to hide them';
+      continue;
+    }
+    if (!heldStill(p, before, after)) {
       why = 'password fields on the page kept moving, so Foxwright couldn\'t be sure to hide them';
       continue;
     }
@@ -719,7 +738,7 @@ async function maskedCapture(tab, plan, mime, quality) {
       why = 'the page zoom or window size kept changing';
       continue;
     }
-    const dataUrl = await maskImage(raw, p, [...hide.rects, ...before, ...after].map(p.toImage), mime, quality);
+    const dataUrl = await maskImage(raw, p, [...hide.rects, ...hideAfter.rects, ...before, ...after].map(p.toImage), mime, quality);
     if (dataUrl)
       return { dataUrl, hide, secrets: before.length, plan: p };
     why = 'Firefox returned an image of another shape than the page, so Foxwright couldn\'t tell where things are in it';
