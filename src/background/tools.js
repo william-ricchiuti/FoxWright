@@ -106,8 +106,7 @@ async function waitFor(tab, cond, timeoutMs) {
   const quietMs = cond.idle ? 300 : 0;
   let lastErr = '';
   for (;;) {
-    if (state.paused)
-      throw new Error(PAUSED_MSG);
+    assertLive(tab.id); // Stop, or the AI client gave up: outside the try, which retries on errors
     const left = deadline - Date.now();
     try {
       await ensureContent(tab.id, 0);

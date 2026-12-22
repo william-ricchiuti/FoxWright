@@ -1,5 +1,5 @@
-// A page in jsdom with the real page script's input code (src/content/input.ts and consequence.ts,
-// bundled unmodified), for suites that need no browser. jsdom gives real events, forms and
+// A page in jsdom with the real page script (src/content/index.ts and what it uses, bundled unmodified,
+// except for the outline and the overlay), for suites that need no browser. jsdom gives real events, forms and
 // selectors. What it lacks is added here, small and explicit:
 //
 //   - layout: an element's box is its data-box="x,y,width,height" attribute;
@@ -26,7 +26,7 @@ let bundle;
 async function bundled() {
   bundle ||= esbuild.build({
     stdin: {
-      contents: `export * as input from './input'; export * as consequence from './consequence';`,
+      contents: `import './index'; export * as input from './input'; export * as consequence from './consequence';`,
       resolveDir: content, loader: 'ts',
     },
     bundle: true, write: false, format: 'iife', globalName: '__foxwrightTest', logLevel: 'error',
@@ -38,8 +38,8 @@ async function bundled() {
         b.onResolve({ filter: /^\.\/(snapshot|overlay)$/ }, a => ({ path: a.path, namespace: 'stub' }));
         b.onLoad({ filter: /.*/, namespace: 'stub' }, () => ({
           contents: `export const resolveRef = (ref) => { const e = document.getElementById(ref); if (!e) throw new Error('no ' + ref); return e; };
-            export const lookupRef = (ref) => document.getElementById(ref), refFor = (e) => e.id, getRefPrefix = () => '', outlineJson = () => [];
-            export const isFoxwrightUi = () => false;`,
+            export const lookupRef = (ref) => document.getElementById(ref), refFor = (e) => e.id, getRefPrefix = () => '', setRefPrefix = () => {}, outlineJson = () => [], takeSnapshot = () => ({}), findElements = () => ({});
+            export const isFoxwrightUi = () => false, showActivity = () => {}, hideActivity = () => {}, dodgePill = () => {};`,
         }));
       },
     }],
@@ -71,7 +71,8 @@ export async function fakePage(html, { url = 'https://shop.test/page' } = {}) {
   w.PointerEvent ||= class PointerEvent extends w.MouseEvent {};
   w.DragEvent = class extends w.MouseEvent { constructor(t, o) { super(t, o); this.dataTransfer = o.dataTransfer; } };
   w.DataTransfer = class { constructor() { this.data = {}; } setData(k, v) { this.data[k] = v; } getData(k) { return this.data[k] || ''; } };
-  w.browser = { runtime: { getFrameId: () => -1 } };
+  let onMessage;
+  w.browser = { runtime: { getFrameId: () => -1, onMessage: { addListener: (f) => { onMessage = f; } } } };
 
   // ----- Firefox's number field: .value is not the text in it -----
   const typed = new w.WeakMap(); // number input -> { text, sel: [start, end] }
@@ -151,6 +152,8 @@ export async function fakePage(html, { url = 'https://shop.test/page' } = {}) {
       page.el(id).addEventListener(t, e => log.push(`${id} ${e.type}`));
   };
   page.stop = () => page.input.setCancelled(true);
+  /** Send the page script a command, as the background does. */
+  page.send = (cmd, args = {}) => onMessage({ foxwright: true, cmd, args });
   page.close = () => w.close();
   return page;
 }

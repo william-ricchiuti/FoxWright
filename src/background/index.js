@@ -56,13 +56,15 @@ onRequest(async (tool, args, ctl) => {
         // Close the windows this call waits on (not other calls'), and stop the page's input loop.
         ctl.onCancel = () => {
           abandonPrompts(tabId, since);
-          if (tabId !== null)
+          if (tabId !== null && !UNQUEUED.has(tool)) // (an unqueued read runs beside another call's input)
             browser.tabs.sendMessage(tabId, { foxwright: true, cmd: 'cancel' }).catch(() => {});
         };
       }
       // What this request may still do is checked against the Stop count it started under.
+      // (One request per tab: the unqueued read-only tools run beside an action and must not take its
+      // place here, or a Stop or cancel meant for the action would no longer reach it.)
       const mine = { gen: state.pauseGen, ctl };
-      if (tabId !== null)
+      if (tabId !== null && !UNQUEUED.has(tool))
         state.live.set(tabId, mine);
       return Promise.resolve().then(() => fn(args)).finally(() => {
         if (tabId !== null && state.live.get(tabId) === mine)

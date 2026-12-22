@@ -55,4 +55,18 @@ await test('Stop during a drag: it is let go without a drop, and no button stays
   expect(log.join() === 'card dragstart,card dragend,card pointercancel,card mouseup', log.join());
 });
 
+await test('typing that was cancelled does not go on when the next command arrives', async () => {
+  const page = await fakePage('<input id=f data-box="0,0,200,20">');
+  page.focus('f');
+  const typing = page.send('type', { text: 'x'.repeat(200) });
+  await sleep(30);
+  page.send('cancel');
+  const ping = page.send('ping');
+  const atOnce = page.shown('f').length;
+  const r = await typing;
+  await ping;
+  await sleep(100);
+  expect(!r.ok && /Stopped/.test(r.error) && page.shown('f').length <= atOnce + 1 && atOnce < 200, `${atOnce} characters at the cancel, ${page.shown('f').length} later; ${JSON.stringify(r)}`);
+});
+
 finish();

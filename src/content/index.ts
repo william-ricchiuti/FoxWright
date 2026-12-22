@@ -272,6 +272,9 @@ const handlers: Record<string, (args: any) => any> = {
   },
 };
 
+// Settles when every command under way has ended (null: none is).
+let running: Promise<unknown> | null = null;
+
 if (!g.__foxwrightContent) {
   g.__foxwrightContent = true;
   browser.runtime.onMessage.addListener((msg: any) => {
@@ -291,7 +294,6 @@ if (!g.__foxwrightContent) {
       } catch { /* hooks not installed in this frame */ }
       return Promise.resolve({ ok: true, result: true });
     }
-    input.setCancelled(false);
     const h = handlers[msg.cmd];
     if (!h)
       return Promise.resolve({ ok: false, error: `Unknown content command ${msg.cmd}` });
@@ -299,7 +301,8 @@ if (!g.__foxwrightContent) {
     const agentWork = msg.cmd !== 'ping' && msg.cmd !== 'activity';
     if (agentWork)
       hooks().agentUntil = Date.now() + AGENT_WINDOW_MS;
-    return (async () => {
+    const run = async () => {
+      input.setCancelled(false);
       try {
         return { ok: true, result: await h(msg.args || {}) };
       } catch (e: any) {
@@ -308,6 +311,15 @@ if (!g.__foxwrightContent) {
         if (agentWork)
           hooks().agentUntil = Date.now() + AGENT_WINDOW_MS;
       }
-    })();
+    };
+    // A cancelled command that is still winding down ends first: clearing its mark now would let it
+    // carry on typing beside this one.
+    const p = running && input.isCancelled() ? Promise.race([running, new Promise(r => setTimeout(r, 3000))]).then(run) : run();
+    const mine: Promise<unknown> = Promise.all([running, p]).then(() => {
+      if (running === mine)
+        running = null;
+    });
+    running = mine;
+    return p;
   });
 }

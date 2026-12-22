@@ -11,6 +11,9 @@
 **Fixed**
 - `read_network_requests` listed the address of the page a tab had just moved to (which can carry a sign-in token) if the tab left the approved site while the permission window was open. It now stops and says so, and never lists pages from sites you haven't approved.
 - `read_network_requests` says when it shows only the last 100 requests, and when requests were recorded but none match the filter (it said none were recorded).
+- When a page took longer than 30 seconds for typing, a drag or `form_input`, Foxwright reported a bare timeout while the page went on typing, also beside the next command. It now stops the input and says that part of it may have been done.
+- When the AI client gives up on a `wait`, the wait ends at once instead of holding the tab until its own time limit.
+- A console or network read running beside an action no longer makes Foxwright lose track of the action, which could let it go on after Stop and Resume, or after the AI client had cancelled it.
 - Simulated typing into number fields dropped or misplaced characters: `19.99` became `99`, `1.5` became `5`, `-5` became `5`, and `10` typed over a selected `1` became `110`. Foxwright took "the field's value didn't change" to mean Firefox had not typed, and typed again. It now goes by the edit events. The same mistake could double the text in code editors that empty a hidden text area as you type.
 - Simulated typing no longer goes past a field's `maxlength`, and `form_input` says when a value was cut short by it.
 
