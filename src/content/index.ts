@@ -161,7 +161,8 @@ function guardFocused(a: any, kind: 'key' | 'type'): any {
   const el = input.deepActiveElement();
   if (isFrameEl(el))
     return null;
-  const c = kind === 'key' ? keysConsequence(a.text, a.repeat, el, hereOrigin()) : typeConsequence(a.text, el, hereOrigin());
+  const text = kind === 'type' && input.typedAsOnePiece(el, String(a.text ?? '')) ? '' : a.text; // presses no Enter
+  const c = kind === 'key' ? keysConsequence(a.text, a.repeat, el, hereOrigin()) : typeConsequence(text, el, hereOrigin());
   return c && !sameConsequence(c, a.approved) ? { needsConfirm: c } : null;
 }
 
@@ -180,7 +181,8 @@ function guardForm(a: any): any {
   let c = null;
   if (combo && typeof a.value !== 'boolean')
     c = optionConsequence(value, hereOrigin()) || typeConsequence(value, el, hereOrigin());
-  // A rich-text editor gets Enter between lines, which sends in a chat or comment box.
+  // A rich-text editor gets Enter between lines (Shift+Enter where it looks like a chat or comment
+  // box; some send on that too, so this asks either way).
   else if ((el as HTMLElement).isContentEditable)
     c = typeConsequence(value, el, hereOrigin());
   else if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement)
@@ -198,7 +200,7 @@ const handlers: Record<string, (args: any) => any> = {
   find: (a) => ({ ...findElements(a.query), viewport: { width: innerWidth, height: innerHeight } }),
   click: (a) => guardClick(a) || input.click(a),
   hover: (a) => input.hover(a),
-  type: (a) => guardFocused(a, 'type') || input.typeText(a),
+  type: (a) => input.typeText(a, () => guardFocused(a, 'type')),
   // On a read-only site, reading keys may not reach a form control that focus moves to part-way.
   key: (a) => guardFocused(a, 'key') || input.pressKeys(a, a.readOnlyKeys ? () => isControl(input.deepActiveElement()) : undefined),
   scroll: (a) => input.scroll(a),
@@ -278,6 +280,7 @@ const handlers: Record<string, (args: any) => any> = {
 
 // Settles when every command under way has ended (null: none is).
 let running: Promise<unknown> | null = null;
+let stops = 0; // how many times Stop (or a call's cancellation) has arrived
 
 if (!g.__foxwrightContent) {
   g.__foxwrightContent = true;
@@ -291,6 +294,7 @@ if (!g.__foxwrightContent) {
     if (msg.expectOrigin && here !== msg.expectOrigin && !opaqueChild)
       return Promise.resolve({ ok: false, error: `This frame is now showing ${here || location.href}, not ${msg.expectOrigin} (it navigated). Call the tool again.` });
     if (msg.cmd === 'cancel') {
+      stops++;
       input.setCancelled(true);
       // Stop (or a call the AI client gave up on): an answer prepared for the next dialog is void too.
       try {
@@ -305,7 +309,10 @@ if (!g.__foxwrightContent) {
     const agentWork = msg.cmd !== 'ping' && msg.cmd !== 'activity';
     if (agentWork)
       hooks().agentUntil = Date.now() + AGENT_WINDOW_MS;
+    const seen = stops;
     const run = async () => {
+      if (stops !== seen) // Stop came while this command waited for the one before it
+        return { ok: false, error: 'Stopped: the user paused Foxwright.' };
       input.setCancelled(false);
       try {
         return { ok: true, result: await h(msg.args || {}) };

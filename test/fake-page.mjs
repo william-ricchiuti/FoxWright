@@ -4,7 +4,8 @@
 //
 //   - layout: an element's box is its data-box="x,y,width,height" attribute;
 //   - document.execCommand('insertText' | 'delete') on text fields, with the rules of Firefox's own
-//     text control: maxlength cuts the text short, and a number field keeps what was typed
+//     text control: `beforeinput` comes first and the page may cancel it, maxlength cuts the text
+//     short, a read-only field takes nothing, and a number field keeps what was typed
 //     ("19.") while its .value shows only what parses ("19", or "" for "-" and ".").
 //
 // So it proves what Foxwright's code does with a page like that. Whether Firefox is like that is
@@ -69,6 +70,7 @@ export async function fakePage(html, { url = 'https://shop.test/page' } = {}) {
   Object.defineProperty(w.HTMLElement.prototype, 'isContentEditable', { get() { return !!this.closest('[contenteditable=""], [contenteditable="true"]'); } });
   Object.defineProperty(w.HTMLElement.prototype, 'innerText', { get() { return this.textContent; }, set(v) { this.textContent = v; } });
   w.PointerEvent ||= class PointerEvent extends w.MouseEvent {};
+  w.ClipboardEvent ||= class extends w.Event { constructor(t, o) { super(t, o); this.clipboardData = o.clipboardData; } };
   w.DragEvent = class extends w.MouseEvent { constructor(t, o) { super(t, o); this.dataTransfer = o.dataTransfer; } };
   w.DataTransfer = class { constructor() { this.data = {}; } setData(k, v) { this.data[k] = v; } getData(k) { return this.data[k] || ''; } };
   let onMessage;
@@ -112,8 +114,10 @@ export async function fakePage(html, { url = 'https://shop.test/page' } = {}) {
     if (page.execReturns === false)
       return false;
     const e = page.input.deepActiveElement();
-    if (!e || !/^(INPUT|TEXTAREA)$/.test(e.tagName) || !['insertText', 'delete'].includes(cmd))
+    if (!e || !/^(INPUT|TEXTAREA)$/.test(e.tagName) || !['insertText', 'delete'].includes(cmd) || e.readOnly)
       return false;
+    if (!e.dispatchEvent(new w.InputEvent('beforeinput', { bubbles: true, composed: true, cancelable: true, inputType: cmd, data: arg })))
+      return true; // the page took over (TextEditor.cpp dispatches it before it edits)
     const num = e.type === 'number' ? number(e) : null;
     const text = num ? num.text : e.value;
     let [s, end] = num ? num.sel : [e.selectionStart, e.selectionEnd];
@@ -126,7 +130,7 @@ export async function fakePage(html, { url = 'https://shop.test/page' } = {}) {
     } else if (!num && e.maxLength >= 0) {
       const room = Math.max(0, e.maxLength - (text.length - (end - s)));
       if (!room && arg)
-        return true; // the control is full: nothing changes and no event fires
+        return true; // the control is full: nothing changes and no `input` fires
       arg = arg.slice(0, room);
     }
     const next = text.slice(0, s) + arg + text.slice(end), at = s + arg.length;

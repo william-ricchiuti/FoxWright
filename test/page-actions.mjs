@@ -69,7 +69,107 @@ await test('typing that was cancelled does not go on when the next command arriv
   expect(!r.ok && /Stopped/.test(r.error) && page.shown('f').length <= atOnce + 1 && atOnce < 200, `${atOnce} characters at the cancel, ${page.shown('f').length} later; ${JSON.stringify(r)}`);
 });
 
+await test('Stop while a command waits for the cancelled one before it: that command does nothing', async () => {
+  const page = await fakePage(COMBO + '<input id=f data-box="0,40,200,20">');
+  const first = page.send('formInput', { ref: 'c', value: 'x' }); // looks for the option every 100 ms
+  await sleep(120);
+  page.send('cancel');
+  const next = page.send('formInput', { ref: 'f', value: 'after Stop' });
+  await sleep(10);
+  page.send('cancel');
+  const r = await next;
+  await first;
+  expect(!r.ok && /Stopped/.test(r.error) && page.shown('f') === '', JSON.stringify([r, page.shown('f')]));
+  expect((await page.send('formInput', { ref: 'f', value: 'later' })).ok && page.shown('f') === 'later', 'the next command did not run');
+});
+
+// ---------- keys and hovering ----------
+
+await test('Space presses a focused button and ticks a checkbox, once, and scrolls elsewhere', async () => {
+  const page = await fakePage('<button id=b data-box="0,0,80,20">Go</button><input id=c type=checkbox data-box="0,20,20,20"><details><summary id=s data-box="0,40,80,20">More</summary></details><a id=a href="#x" data-box="0,60,80,20">x</a>'), log = [];
+  for (const id of ['b', 'c', 's', 'a']) {
+    page.on(id, 'click', log);
+    page.focus(id);
+    await page.input.pressKeys({ text: 'space' });
+  }
+  expect(log.join() === 'b click,c click,s click' && page.el('c').checked && page.scrolled.length === 1, `${log}; scrolled ${page.scrolled.length}`);
+});
+
+await test('Space presses the button when the key is let go: not if the page took that, nor what got focus', async () => {
+  const page = await fakePage('<button id=own data-box="0,0,80,20">Go</button><button id=open data-box="0,20,80,20">Open</button><div id=del role=button tabindex=0 data-box="0,40,80,20">Delete</div>'), log = [];
+  page.el('own').addEventListener('keyup', e => e.preventDefault());
+  page.el('open').addEventListener('keypress', e => e.preventDefault()); // (Firefox doesn't look at this one)
+  page.on('own', 'click', log);
+  page.on('open', 'click', log);
+  page.on('del', 'keyup click', log);
+  page.el('open').addEventListener('click', () => page.focus('del'));
+  for (const id of ['own', 'open']) {
+    page.focus(id);
+    await page.input.pressKeys({ text: 'space' });
+  }
+  expect(log.join() === 'open click', log.join());
+});
+
+await test('Enter on a custom button without a key handler says why nothing happened', async () => {
+  const page = await fakePage('<div id=d role=button tabindex=0 data-box="0,0,80,20">Go</div>');
+  page.focus('d');
+  const { notes } = await page.input.pressKeys({ text: 'Enter' });
+  expect(/custom control/.test(notes.join()), JSON.stringify(notes));
+});
+
+await test('Enter on a role=button with its own key handler presses it once', async () => {
+  const page = await fakePage('<div id=d role=button tabindex=0 data-box="0,0,80,20">Go</div><button id=b data-box="0,20,80,20">Go</button>'), log = [];
+  page.el('d').addEventListener('keydown', () => page.el('d').click());
+  page.on('d', 'click', log);
+  page.on('b', 'click', log);
+  for (const id of ['d', 'b']) {
+    page.focus(id);
+    await page.input.pressKeys({ text: 'Enter' });
+  }
+  expect(log.join() === 'd click,b click', log.join());
+});
+
+await test('a web component gets one mouseenter and one mouseleave, however much is nested in it', async () => {
+  const page = await fakePage('<div id=host data-box="0,0,80,20"></div><p id=out data-box="0,40,80,20">x</p>'), log = [];
+  const inside = page.el('host').attachShadow({ mode: 'open' });
+  inside.innerHTML = '<div><p><span>x</span></p></div>';
+  inside.elementFromPoint = () => inside.querySelector('span');
+  page.on('host', 'mouseenter mouseleave pointerenter', log);
+  page.input.hover({ x: 5, y: 5 });
+  page.input.hover({ ref: 'out' });
+  expect(log.join() === 'host pointerenter,host mouseenter,host mouseleave', log.join());
+});
+
+await test('hovering tells every element the pointer enters or leaves, like a browser', async () => {
+  const page = await fakePage('<ul><li id=li><a id=a data-box="0,0,80,20">Menu</a><b id=sub data-box="0,20,80,20">Item</b></li></ul><p id=out data-box="0,40,80,20">x</p>'), log = [];
+  page.on('li', 'mouseenter mouseleave', log);
+  for (const ref of ['a', 'sub', 'out'])
+    page.input.hover({ ref }), log.push(ref);
+  expect(log.join() === 'li mouseenter,a,sub,li mouseleave,out', log.join());
+});
+
 // ---------- "Ask before sending, buying or deleting" ----------
+
+await test('the question is about the field that gets focus after a click, not about what had it before', async () => {
+  const page = await fakePage('<button id=b data-box="0,0,80,20">Post a comment</button><textarea id=t data-box="0,30,80,20"></textarea><textarea id=chat placeholder="Message #general" data-box="0,60,80,20"></textarea>');
+  const asks = async (field, text) => {
+    await page.send('click', { ref: 'b' });
+    page.focus('b');
+    setTimeout(() => page.focus(field), 200);
+    return !!(await page.send('type', { text, guard: true })).result.needsConfirm;
+  };
+  expect(!await asks('t', 'hello there') && page.shown('t') === 'hello there', `asked about the button; ${page.shown('t')}`);
+  expect(await asks('chat', 'hello\n') && !page.shown('chat'), 'Enter in the chat box was not asked about');
+  expect(!await asks('chat', `${'x'.repeat(300)}\nmore`), 'asked about a long text, which presses no Enter');
+});
+
+await test('simulated typing asks before a space reaches a focused "Pay now" button', async () => {
+  const page = await fakePage('<button id=pay data-box="0,0,80,20">Pay now</button>'), log = [];
+  page.on('pay', 'keydown', log); // (such as React Aria's buttons, which act on the key events)
+  page.focus('pay');
+  const r = await page.send('type', { text: 'hello there', guard: true });
+  expect(r.result.needsConfirm?.name === 'Pay now' && !log.length, JSON.stringify(r));
+});
 
 await test('typing a space on a focused "Pay now" button asks first, in a text field it does not', async () => {
   const page = await fakePage('<button id=pay data-box="0,0,80,20">Pay now</button><button id=menu data-box="0,20,80,20">Menu</button><textarea id=t data-box="0,40,80,20"></textarea>');

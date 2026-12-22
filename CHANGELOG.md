@@ -17,6 +17,10 @@
 - A console or network read running beside an action no longer makes Foxwright lose track of the action, which could let it go on after Stop and Resume, or after the AI client had cancelled it.
 - Simulated typing into number fields dropped or misplaced characters: `19.99` became `99`, `1.5` became `5`, `-5` became `5`, and `10` typed over a selected `1` became `110`. Foxwright took "the field's value didn't change" to mean Firefox had not typed, and typed again. It now goes by the edit events. The same mistake could double the text in code editors that empty a hidden text area as you type.
 - Simulated typing no longer goes past a field's `maxlength`, and `form_input` says when a value was cut short by it.
+- A line break in typed text presses Enter at any length. In texts over 300 characters it was inserted as part of the text (and dropped by single-line fields).
+- With simulated input, Space presses a focused button and ticks a checkbox (it scrolled the page), and Enter no longer presses a custom button (`role=button`, a menu item) twice.
+- With simulated input, hovering reaches menus that open on the `mouseenter` of the element around the link.
+- `form_input` refuses disabled controls, and a date, time or number the field can't read (naming the format it needs) instead of emptying the field. An empty value clears a searchable list instead of choosing its first option.
 
 ## 0.9.1 (2026-12-17)
 

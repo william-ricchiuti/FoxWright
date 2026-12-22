@@ -10,6 +10,7 @@
 import { resolveRef, getRefPrefix } from './snapshot';
 import { isFoxwrightUi } from './overlay';
 import { isSecretInput } from './secrets';
+import { looksLikeComposer } from './consequence';
 import { uiBaseline, uiSettle, uiNotes, rememberBaseline, lastUiAction, waitForEditableFocus } from './wait';
 
 declare const browser: any;
@@ -170,18 +171,35 @@ function fire(target: EventTarget, ev: Event): boolean {
   return target.dispatchEvent(ev);
 }
 
+/** `el` and what it sits in, up to the document (through shadow roots). */
+function chain(el: Element | null): Element[] {
+  const out: Element[] = [];
+  for (let e = el; e; e = e.parentElement || ((e.getRootNode() as ShadowRoot).host ?? null))
+    out.push(e);
+  return out;
+}
+
 function hoverTo(target: Element, x: number, y: number, mods: Mods, buttons = 0) {
   if (lastHover !== target) {
-    if (lastHover && lastHover.isConnected) {
-      fire(lastHover, new PointerEvent('pointerout', { ...mouseInit(x, y, mods, 0, buttons, 0), relatedTarget: target } as any));
-      fire(lastHover, new MouseEvent('mouseout', { ...mouseInit(x, y, mods, 0, buttons, 0), relatedTarget: target }));
-      fire(lastHover, new PointerEvent('pointerleave', { ...mouseInit(x, y, mods, 0, buttons, 0), bubbles: false, relatedTarget: target } as any));
-      fire(lastHover, new MouseEvent('mouseleave', { ...mouseInit(x, y, mods, 0, buttons, 0), bubbles: false, relatedTarget: target }));
+    const from = lastHover && lastHover.isConnected ? lastHover : null;
+    const was = chain(from), now = chain(target);
+    const init = (relatedTarget: Element | null, more = {}) => ({ ...mouseInit(x, y, mods, 0, buttons, 0), relatedTarget, ...more }) as any;
+    if (from) {
+      fire(from, new PointerEvent('pointerout', init(target)));
+      fire(from, new MouseEvent('mouseout', init(target)));
+      // Leave and enter don't bubble: every element the pointer left or entered gets its own (a
+      // menu that opens on its <li>'s mouseenter), and one that holds both places gets none.
+      for (const e of was.filter(e => !now.includes(e))) {
+        fire(e, new PointerEvent('pointerleave', init(target, { bubbles: false, composed: false })));
+        fire(e, new MouseEvent('mouseleave', init(target, { bubbles: false, composed: false })));
+      }
     }
-    fire(target, new PointerEvent('pointerover', { ...mouseInit(x, y, mods, 0, buttons, 0), relatedTarget: lastHover } as any));
-    fire(target, new MouseEvent('mouseover', { ...mouseInit(x, y, mods, 0, buttons, 0), relatedTarget: lastHover }));
-    fire(target, new PointerEvent('pointerenter', { ...mouseInit(x, y, mods, 0, buttons, 0), bubbles: false } as any));
-    fire(target, new MouseEvent('mouseenter', { ...mouseInit(x, y, mods, 0, buttons, 0), bubbles: false }));
+    fire(target, new PointerEvent('pointerover', init(from)));
+    fire(target, new MouseEvent('mouseover', init(from)));
+    for (const e of now.filter(e => !was.includes(e)).reverse()) {
+      fire(e, new PointerEvent('pointerenter', init(from, { bubbles: false, composed: false })));
+      fire(e, new MouseEvent('mouseenter', init(from, { bubbles: false, composed: false })));
+    }
     lastHover = target;
   }
   fire(target, new PointerEvent('pointermove', mouseInit(x, y, mods, 0, buttons, 0) as any));
@@ -497,6 +515,8 @@ export function setValueDirect(el: HTMLInputElement | HTMLTextAreaElement | HTML
 /** Insert text at the caret of the focused editable, like typing/pasting does. */
 function insertText(el: Element, text: string): boolean {
   if (isTextField(el)) {
+    if (el.readOnly || el.disabled)
+      return false;
     const before = el.value;
     // Judge the edit by its events, not only by .value: a number field reads "19." as "19" and "-"
     // as "", an editor may empty its hidden text area once it has taken the text, and typing the
@@ -546,11 +566,17 @@ function insertText(el: Element, text: string): boolean {
       sel.addRange(range);
     }
     const before = el.innerText;
-    let ok = false;
+    // An `input` event means the edit was made, also when the text looks the same (typing "1" over a
+    // selected "1"); a paste on top would double it.
+    let ok = false, edited = false;
+    const onInput = () => { edited = true; };
+    window.addEventListener('input', onInput, true);
     try {
       ok = document.execCommand('insertText', false, text);
-    } catch { ok = false; }
-    if (ok && el.innerText !== before)
+    } catch { ok = false; } finally {
+      window.removeEventListener('input', onInput, true);
+    }
+    if (ok && (edited || el.innerText !== before))
       return true;
     // Fallback: a synthetic paste, which ProseMirror/Lexical/Slate/Draft all handle.
     const dt = new DataTransfer();
@@ -756,6 +782,9 @@ function modifiedCaretKey(key: string, mods: Mods, t: HTMLElement | null): boole
   return false;
 }
 
+/** What Firefox itself presses or ticks for the Space key. */
+const SPACE_PRESSES = 'button, summary, input[type=button], input[type=submit], input[type=reset], input[type=checkbox], input[type=radio]';
+
 /** Emulate the browser default action for a key the page did not preventDefault. */
 function defaultAction(key: string, mods: Mods, target: Element | null): string | null {
   const primary = isMac ? mods.meta : mods.ctrl;
@@ -783,7 +812,7 @@ function defaultAction(key: string, mods: Mods, target: Element | null): string 
   if (key.length === 1) {
     if (t && isEditable(t))
       insertText(t, key);
-    else if (key === ' ')
+    else if (key === ' ' && !t?.matches(SPACE_PRESSES)) // (those are pressed when the key is let go, see pressOne)
       window.scrollBy(0, innerHeight * 0.8 * (mods.shift ? -1 : 1));
     return null;
   }
@@ -816,10 +845,13 @@ function defaultAction(key: string, mods: Mods, target: Element | null): string 
         return implicitSubmit(t);
       if (t instanceof HTMLInputElement && ['checkbox', 'radio', 'date', 'time', 'color', 'range'].includes(t.type))
         return (t.form ? implicitSubmit(t) : null);
-      if (t && (t.matches('a[href], button, input[type=submit], input[type=button], input[type=reset], summary, [role=button], [role=link], [role=menuitem], [role=tab], [role=option]'))) {
+      // Only what Firefox itself activates. A <div role=button> has the page's own key handler, which
+      // has run by now: a click on top would press it twice.
+      if (t && (t.matches('a[href], button, input[type=submit], input[type=button], input[type=reset], summary'))) {
         const r = t.getBoundingClientRect();
         clickTarget(t, r.left + r.width / 2, r.top + r.height / 2);
-      }
+      } else if (t?.matches('[role=button], [role=link], [role=menuitem], [role=tab], [role=option]'))
+        return `${describe(t)} is a custom control: Enter only works on it if the page handles the key. Check the page first; click it only if nothing changed.`;
       return null;
     case 'Tab': {
       const list = tabbables();
@@ -839,7 +871,7 @@ function defaultAction(key: string, mods: Mods, target: Element | null): string 
     case 'Delete':
       if (t && isEditable(t)) {
         const ok = document.execCommand(key === 'Backspace' ? 'delete' : 'forwardDelete');
-        if (!ok && isTextField(t)) {
+        if (!ok && isTextField(t) && !t.readOnly && !t.disabled) {
           const v = t.value;
           const s = t.selectionStart ?? v.length, e = t.selectionEnd ?? v.length;
           let next: string, caret: number;
@@ -950,6 +982,7 @@ function pressOne(combo: string): string | null {
   }
   const downOk = fire(target, keyEvent('keydown', key, mods));
   let note: string | null = null;
+  let spaceHeld = false;
   if (downOk) {
     const producesChar = (key.length === 1 || key === 'Enter') && !mods.ctrl && !mods.meta;
     let pressOk = true;
@@ -957,8 +990,16 @@ function pressOne(combo: string): string | null {
       pressOk = fire(target, keyEvent('keypress', key, mods));
     if (pressOk)
       note = defaultAction(key, mods, target);
+    spaceHeld = key === ' ' && !mods.ctrl && !mods.meta && !mods.alt && target.matches(SPACE_PRESSES);
   }
-  fire(deepActiveElement() || document.body, keyEvent('keyup', key, mods));
+  const released = deepActiveElement() || document.body;
+  const upOk = fire(released, keyEvent('keyup', key, mods));
+  // Firefox presses a button for Space when the key is let go, unless the page took that event or
+  // moved focus away meanwhile.
+  if (spaceHeld && upOk && released === target) {
+    const r = target.getBoundingClientRect();
+    clickTarget(target, r.left + r.width / 2, r.top + r.height / 2);
+  }
   for (const m of modKeys.reverse()) {
     if (m === 'Control') held.ctrl = false;
     if (m === 'Shift') held.shift = false;
@@ -1063,12 +1104,16 @@ function graphemes(text: string): string[] {
 const FOCUS_WAIT_MS = 1500;
 const FOCUS_WAIT_RECENT_MS = 5000;
 
-export async function typeText(args: { text: string }): Promise<any> {
+/** Simulated typing puts a longer text into a field as one piece, without Enter for its line breaks. */
+export const typedAsOnePiece = (el: Element | null, text: string) => text.length > 300 && isEditable(el);
+
+/** `check` looks at the element the text will go to, once focus has settled, and may stop the typing. */
+export async function typeText(args: { text: string }, check?: () => any): Promise<any> {
   let fwd = focusedFrameForward();
   if (fwd)
     return fwd;
   let target = deepActiveElement();
-  const text = args.text;
+  const text = args.text.replace(/\r\n?/g, '\n');
   const notes: string[] = [];
   if (!(target && isEditable(target)) && Date.now() - lastUiAction() < FOCUS_WAIT_RECENT_MS) {
     // Typing right after a click that opens a search dialog or similar: its field may get focus a
@@ -1082,17 +1127,24 @@ export async function typeText(args: { text: string }): Promise<any> {
       notes.push(`Waited ${waited} ms for focus to move into ${describe(target)} before typing (the page was still opening it).`);
     }
   }
+  const stop = check?.();
+  if (stop)
+    return stop;
   if (target && isEditable(target)) {
     if ((target as any).readOnly || (target as any).disabled)
       throw new Error(`The focused element ${describe(target)} is read-only or disabled.`);
-    const perChar = text.length <= 300;
+    // Up to 300 characters go in one by one, a line break as the Enter key. Longer text goes in as
+    // one piece, like a paste: no Enter, which would send half a message or indent code twice.
+    const perChar = !typedAsOnePiece(target, text);
     const chunks = perChar ? graphemes(text) : [text];
+    if (!perChar && text.includes('\n'))
+      notes.push(target instanceof HTMLInputElement
+        ? 'The text is over 300 characters, so it went in as one piece: this single-line field drops its line breaks, and Enter was not pressed.'
+        : 'The text is over 300 characters, so it went in as one piece, line breaks included; Enter was not pressed.');
     for (const ch of chunks) {
-      if (ch === '\n' || ch === '\r' || ch === '\r\n') {
-        if (ch === '\r')
-          continue;
+      if (ch === '\n') {
         const n = pressOne('Enter');
-        if (n)
+        if (n && !notes.includes(n))
           notes.push(n);
         await tick();
         continue;
@@ -1310,12 +1362,16 @@ function clickCenter(el: Element) {
 /** Custom comboboxes (MUI, react-select, Radix, Headless UI...): open, type, and click the matching option. */
 async function setCombobox(el: HTMLElement, value: string, check?: (opt: Element) => any): Promise<any> {
   const notes: string[] = [];
+  if (!value.trim() && !isTextField(el))
+    throw new Error(`${describe(el)} is a list to choose from, so it can't be set to an empty value. Click it with the computer tool to see whether it offers an empty choice.`);
   clickCenter(el);
   await tick();
   if (isTextField(el)) {
     el.focus();
     try { el.select(); } catch { /* ignore */ }
     document.execCommand('delete');
+    if (!value.trim()) // every option starts with "": clear the box, choose nothing
+      return { target: describe(el), value: el.value, notes: ['Cleared the box; nothing was chosen from the list.'] };
     await typeText({ text: value });
   }
   const opt = await pickOption(value, el);
@@ -1338,7 +1394,8 @@ const flatText = (s: string) => s.replace(/\s+/g, ' ').trim();
 
 /**
  * Replace the content of a contenteditable editor (ProseMirror, Lexical, Slate, Quill, plain
- * contenteditable). Lines go in as separate paragraphs, the way typing Enter between them would.
+ * contenteditable). Lines go in as separate paragraphs, the way typing Enter between them would; in
+ * a message or comment box, where Enter sends, with Shift+Enter instead.
  * Falls back to a synthetic paste, which these editors all handle, and says so if the editor still
  * shows something else (some reformat what they get).
  */
@@ -1360,9 +1417,10 @@ async function setRichText(el: HTMLElement, text: string): Promise<any> {
   const lines = text.split(/\r?\n/);
   if (text === '' || !lines[0])
     document.execCommand('delete');
+  const newLine = looksLikeComposer(host) ? 'shift+Enter' : 'Enter';
   for (let i = 0; i < lines.length; i++) {
     if (i > 0) {
-      pressOne('Enter');
+      pressOne(newLine);
       await tick();
     }
     if (lines[i]) {
@@ -1389,6 +1447,10 @@ export async function formInput(args: { ref: string; value: string | boolean | n
   const el = resolveRef(args.ref) as HTMLElement;
   const v = args.value;
   el.scrollIntoView({ block: 'center', behavior: 'instant' as ScrollBehavior });
+
+  // A person can't change these either, and the page would not expect it.
+  if (el.matches(':disabled') || el.getAttribute('aria-disabled') === 'true')
+    throw new Error(`${describe(el)} is disabled, so its value can't be set. Something else on the page may have to be filled in first.`);
 
   const roleAttr = el.getAttribute('role');
   const isCustomCombo = roleAttr === 'combobox' && !(el instanceof HTMLSelectElement)
@@ -1453,10 +1515,22 @@ export async function formInput(args: { ref: string; value: string | boolean | n
   if (el instanceof HTMLInputElement && el.type === 'file')
     throw new Error('This is a file input; use the file_upload tool instead.');
 
+  // A date, time or number field turns a value it can't read into "": say so and leave it as it is.
+  const form = el instanceof HTMLInputElement ? { date: 'YYYY-MM-DD', time: 'HH:MM (24-hour)', 'datetime-local': 'YYYY-MM-DDTHH:MM', month: 'YYYY-MM', week: 'YYYY-Www, e.g. 2026-W05', number: 'digits with a dot for decimals, e.g. 1234.5' }[el.type] : undefined;
+  if (form && String(v).trim() && !Array.isArray(v)) {
+    const probe = document.createElement('input');
+    probe.type = (el as HTMLInputElement).type;
+    probe.value = String(v).trim();
+    if (!probe.value)
+      throw new Error(`${describe(el)} doesn't take ${JSON.stringify(String(v))}; it was not changed. This field needs ${form}.`);
+  }
+
   if (el instanceof HTMLInputElement && !isTextField(el)) {
     // date, time, color, range, datetime-local, month, week...
+    if (form && el.readOnly) // (readonly means nothing on a range or color input)
+      throw new Error(`${describe(el)} is read-only.`);
     el.focus();
-    setValueDirect(el, String(v));
+    setValueDirect(el, form ? String(v).trim() : String(v));
     return { target: describe(el), value: el.value };
   }
 
@@ -1464,7 +1538,7 @@ export async function formInput(args: { ref: string; value: string | boolean | n
     if ((el as any).readOnly || (el as any).disabled)
       throw new Error(`${describe(el)} is read-only or disabled.`);
     el.focus();
-    const text = String(v);
+    const text = form ? String(v).trim() : String(v);
     if (isTextField(el)) {
       try { el.select(); } catch { /* ignore */ }
       let ok = false;

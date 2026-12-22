@@ -839,7 +839,7 @@ export async function runMcp() {
 Actions:
 * screenshot: capture the visible viewport. Coordinates for other actions use this image's pixel grid.
 * left_click / right_click / double_click / triple_click / hover: at coordinate [x, y] or on ref. Optional modifiers like "ctrl", "shift", "cmd+shift".
-* type: type text into the focused element (click the field first).
+* type: type text into the focused element (click the field first). A line break presses Enter, which sends in a chat box; to fill in several lines, use form_input. (With simulated input, text over 300 characters goes in as one piece, without Enter.)
 * key: press keys, space-separated, e.g. "Enter", "Tab Tab", "ctrl+a Backspace", "cmd+Enter". Use repeat to press many times.
 * scroll: scroll at coordinate (or ref) in scroll_direction by scroll_amount wheel ticks (default 3).
 * scroll_to: scroll ref into view.

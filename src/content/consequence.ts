@@ -135,7 +135,7 @@ function textEntry(el: Element): 'line' | 'area' | null {
 }
 
 /** Does this multi-line box look like one where Enter sends (a chat, comment or prompt box)? */
-function looksLikeComposer(el: Element): boolean {
+export function looksLikeComposer(el: Element): boolean {
   const hint = (el.getAttribute('enterkeyhint') || '').toLowerCase();
   if (['send', 'go', 'search', 'done'].includes(hint))
     return true;
