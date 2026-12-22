@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+**Safety**
+- Screenshots, zoom and GIF frames at a page zoom other than 100% had another size than Foxwright said, so the grey boxes over shown passwords, card numbers, one-time codes and frames from unapproved sites were drawn in the wrong place, and a click on a coordinate read off the image landed elsewhere. Foxwright now accounts for the page zoom and checks the size of the image it gets. Clicks by ref or by a coordinate from `find` were not affected.
+
 ## 0.9.1 (2026-12-17)
 
 Listing metadata only; no change to the extension or the helper's behavior.
