@@ -73,4 +73,79 @@ await test('a faded Stop pill is gone for the keyboard and for screen readers, n
   ui.hideActivity();
 });
 
+// ---- the toolbar popup, answered by the real background script ----
+const BANK = 'https://bank.test', SHOP = 'https://shop.test', ZOO = 'https://zoo.test';
+const ff = fakeFirefox({ local: { allowedRead: [BANK, SHOP, ZOO] } });
+ff.addTab(1, `${BANK}/account`);
+ff.addTab(2, `${SHOP}/cart`);
+await ff.load();
+const fromPopup = async (m) => {
+  const all = await Promise.all(ff.events.message.fire(m, { id: 'foxwright-test', url: 'moz-extension://test/popup/popup.html' }));
+  return structuredClone(all.find(x => x !== undefined));
+};
+const rows = w => [...w.document.querySelectorAll('#sites li')].map((li) => {
+  const [span, em] = [li.querySelector('span'), li.querySelector('em')];
+  return span ? `${span.firstChild.textContent}: ${em.textContent}` : li.textContent;
+});
+const revoke = (w, site) => [...w.document.querySelectorAll('#sites button.x')].find(b => b.title.includes(site));
+/** Answer the next permission window like a person who presses `button`. */
+const nextAnswer = (button) => { ff.onWindow = (x) => { ff.onWindow = () => {}; ff.answer(x, button); }; };
+const click = tabId => ff.call('computer', { tabId, action: 'left_click', coordinate: [5, 5] });
+
+await test('popup: a read-only site shows that clicking is allowed for this session or for an hour', async () => {
+  ff.onContent = async () => ({ ok: true, result: { target: 'x' } });
+  let w = await openPage('popup', fromPopup);
+  expect(rows(w).join() === ['bank.test: always · read only', 'shop.test: always · read only', 'zoo.test: always · read only'].join(), 'at first: ' + rows(w).join(' | '));
+  w.window.close();
+  nextAnswer('once');
+  let r = await click(1);
+  expect(!r.error, r.error);
+  nextAnswer('hour');
+  r = await click(2);
+  expect(!r.error, r.error);
+  w = await openPage('popup', fromPopup);
+  const list = rows(w);
+  expect(list.includes('bank.test: this session'), 'the agent may click on bank.test, the popup says: ' + list.join(' | '));
+  expect(list.some(t => /^shop\.test: until \d/.test(t) && !/read only/.test(t)), 'the agent may click on shop.test for an hour, the popup says: ' + list.join(' | '));
+  expect(list.filter(t => t.startsWith('zoo.test')).join() === 'zoo.test: always · read only', 'zoo.test: ' + list.join(' | '));
+});
+
+await test('popup: shorter approvals that add nothing to "always" get no row of their own', async () => {
+  const s = { ...await fromPopup({ kind: 'status' }), allowed: ['https://a.test', 'https://b.test'], readOnly: ['https://b.test'], sessionAllowed: ['https://a.test', 'https://b.test'], sessionReadOnly: ['https://b.test'], timed: [{ origin: 'https://b.test', until: Date.now() + 1000, level: 'read' }] };
+  const w = await openPage('popup', async () => s);
+  expect(rows(w).join() === 'a.test: always,b.test: always · read only', rows(w).join(' | '));
+});
+
+await test('popup: with "Allow all sites" on, it says that the listed approvals don\'t count now', async () => {
+  let w = await openPage('popup', fromPopup);
+  expect(!shown(w, w.$('all-note')), 'the note shows while Foxwright asks for each site');
+  await fromPopup({ kind: 'setMode', mode: 'all' });
+  w = await openPage('popup', fromPopup);
+  expect(shown(w, w.$('all-note')) && /All sites are allowed now/.test(w.$('all-note').textContent), 'no note above the list');
+  await fromPopup({ kind: 'setMode', mode: 'ask' });
+});
+
+await test('popup: after revoking a site by keyboard, focus goes to the next site, never to the access mode', async () => {
+  const w = await openPage('popup', fromPopup);
+  const at = () => w.document.activeElement;
+  const press = async (b) => { b.focus(); b.click(); await sleep(30); };
+  await press(revoke(w, SHOP));
+  expect(!rows(w).some(t => t.includes('shop.test')), 'shop.test is still listed: ' + rows(w).join(' | '));
+  expect(at().name !== 'mode', 'focus is on the access mode: the next arrow key turns on "Allow all sites"');
+  expect(at().title === `Revoke ${ZOO}`, 'focus is on ' + at().outerHTML);
+  await press(at());
+  expect(at().title === `Revoke ${BANK}`, 'after the last row: ' + at().outerHTML);
+  await press(at());
+  expect(rows(w).join() === 'No sites approved yet.' && at().id === 'sites-title', `with no site left (${rows(w)}): ` + at().outerHTML);
+});
+
+await test('popup: an approval that appears while a ✕ has focus leaves focus on that site', async () => {
+  const s = { ...await fromPopup({ kind: 'status' }), allowed: ['https://m.test', 'https://n.test'], readOnly: [], sessionAllowed: [], timed: [] };
+  const w = await openPage('popup', async () => s);
+  revoke(w, 'https://n.test').focus();
+  s.allowed = ['https://a.test', 'https://m.test', 'https://n.test'];
+  await sleep(1600);
+  expect(rows(w).length === 3 && w.document.activeElement.title === 'Revoke https://n.test', w.document.activeElement.outerHTML);
+});
+
 finish();

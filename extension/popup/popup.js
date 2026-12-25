@@ -90,22 +90,26 @@ function render(s) {
   const hhmm = (t) => new Date(t).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
   $('confirm-actions').checked = !!s.confirmActions;
   $('confirm-actions').disabled = !!s.managedConfirm;
+  // A shorter approval of a site that is also approved for good is worth a row only when it allows
+  // more: "always · read only" with clicking allowed for this session is full access for now.
+  const adds = (o, read) => !s.allowed.includes(o) || (!read && (s.readOnly || []).includes(o));
   const entries = [
     ...(s.managedAllowed || []).map(o => [o, 'by policy']),
     ...(s.managedReadOnly || []).map(o => [o, 'by policy · read only']),
     ...s.allowed.map(o => [o, 'always' + ro(s.readOnly, o)]),
-    ...s.sessionAllowed.filter(o => !s.allowed.includes(o)).map(o => [o, 'this session' + ro(s.sessionReadOnly, o)]),
-    ...(s.timed || []).filter(t => !s.allowed.includes(t.origin)).map(t => [t.origin, `until ${hhmm(t.until)}${t.level === 'read' ? ' · read only' : ''}`]),
+    ...s.sessionAllowed.filter(o => adds(o, (s.sessionReadOnly || []).includes(o))).map(o => [o, 'this session' + ro(s.sessionReadOnly, o)]),
+    ...(s.timed || []).filter(t => adds(t.origin, t.level === 'read')).map(t => [t.origin, `until ${hhmm(t.until)}${t.level === 'read' ? ' · read only' : ''}`]),
   ];
+  $('all-note').hidden = !(s.mode === 'all' && entries.length);
   const sk = JSON.stringify([entries, s.mode]);
   if (sk === sitesKey)
     return;
   sitesKey = sk;
-  // Keep keyboard focus on the list when a revoke button that had it is removed.
-  const hadFocus = ul.contains(document.activeElement);
+  // Rebuilding the list takes keyboard focus away from the ✕ that had it: remember which one it was.
+  const before = [...ul.querySelectorAll('button.x')];
+  const had = before.indexOf(document.activeElement);
+  const hadOrigin = before[had]?.dataset.origin;
   ul.textContent = '';
-  if (hadFocus)
-    $('sites-title').closest('section').querySelector('input[name=mode]:checked, input[name=mode]')?.focus();
   if (!entries.length) {
     const li = document.createElement('li');
     li.className = 'empty';
@@ -127,12 +131,19 @@ function render(s) {
       x.className = 'x';
       x.textContent = '✕';
       x.type = 'button';
+      x.dataset.origin = origin;
       x.title = `Revoke ${origin}`;
       x.setAttribute('aria-label', `Revoke access to ${origin}`);
       x.addEventListener('click', () => act({ kind: 'removeSite', origin }));
       li.append(x);
     }
     ul.appendChild(li);
+  }
+  // Give it back to the same site's ✕, else to the one now in its place, else to the heading. Never
+  // to the "Ask on each new site" choice above: there the next arrow key turns on "Allow all sites".
+  if (had >= 0) {
+    const now = [...ul.querySelectorAll('button.x')];
+    (now.find(b => b.dataset.origin === hadOrigin) || now[Math.min(had, now.length - 1)] || $('sites-title')).focus();
   }
 }
 

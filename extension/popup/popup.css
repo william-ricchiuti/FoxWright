@@ -33,6 +33,7 @@ code { font: 12px ui-monospace, Menlo, monospace; }
 .choice { display: flex; gap: 8px; align-items: flex-start; padding: 6px 0; cursor: pointer; }
 .choice input { accent-color: var(--red); margin-top: 3px; }
 .choice small { color: var(--muted); }
+#all-note { margin: 8px 0 0; }
 #sites { list-style: none; margin: 8px 0 0; padding: 0; max-height: 200px; overflow: auto; }
 #sites li { display: flex; justify-content: space-between; align-items: center; gap: 6px; padding: 5px 0; border-top: 1px dashed var(--line); }
 #sites li span { min-width: 0; overflow-wrap: anywhere; font-family: ui-monospace, Menlo, monospace; font-size: 11.5px; }
