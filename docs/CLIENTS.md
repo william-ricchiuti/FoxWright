@@ -76,7 +76,7 @@ args = ["APP", "mcp"]
 tool_timeout_sec = 180
 ```
 
-**Set `tool_timeout_sec`.** Codex gives up on a tool call after 60 seconds by default, but Foxwright waits up to 2 minutes for you to answer its permission window. Without the longer timeout, an approval you give after a minute arrives after Codex has already reported a failure. `codex mcp add` doesn't set it: add the line under `[mcp_servers.foxwright]` in `~/.codex/config.toml` afterwards.
+**Set `tool_timeout_sec`.** Older versions of Codex give up on a tool call after 60 seconds by default (newer ones after 5 minutes), but Foxwright waits up to 2 minutes for you to answer its permission window. Without the longer timeout, an approval you give after a minute can arrive after Codex has already reported a failure. `codex mcp add` doesn't set it: add the line under `[mcp_servers.foxwright]` in `~/.codex/config.toml` afterwards.
 
 In TOML on Windows, use single quotes so backslashes stay as they are: `command = 'C:\Program Files\nodejs\node.exe'`.
 

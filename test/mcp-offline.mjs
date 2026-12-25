@@ -77,7 +77,7 @@ const STATUS = { data: { groupTabIds: [1], clients: 1 } };
 let answer = async (tool) => (tool === '_status' ? STATUS : tool === 'tabs_context_mcp' ? text('Foxwright tab group:\n- tabId 1: "x" http://a.test/') : text(`ok ${tool}`));
 let helper = await startHelper({ full: false, answer: (...a) => answer(...a) });
 
-const transport = new StdioClientTransport({ command: process.execPath, args: [CLI, 'mcp'], env: { ...process.env, FOXWRIGHT_HOME: home, FOXWRIGHT_TRUSTED: '0' }, stderr: 'inherit' });
+const transport = new StdioClientTransport({ command: process.execPath, args: [CLI, 'mcp'], env: { ...process.env, FOXWRIGHT_HOME: home, FOXWRIGHT_TRUSTED: '0', FOXWRIGHT_PROGRESS_MS: '100' }, stderr: 'inherit' });
 const client = new Client({ name: 'offline-test', version: '0' });
 let listChanged = 0;
 client.setNotificationHandler(ToolListChangedNotificationSchema, () => { listChanged++; });
@@ -406,6 +406,22 @@ await test('gif_creator: form_input without tabId is in the recording too', asyn
   await call('form_input', { ref: 'e1', value: 'b' });
   const r = await call('gif_creator', { tabId: 1, action: 'stop_recording' });
   expect(/: 4 frames/.test(r.text), r.text); // the start, two fields, the end
+});
+
+await test('a client that asks for progress hears from a long call, and one that extends its limit on progress gets the answer', async () => {
+  const release = gated();
+  let n = 0;
+  setTimeout(release, 1200);
+  const r = await client.callTool({ name: 'form_input', arguments: { ref: 'e1', value: 'a', tabId: 1 } }, undefined, { timeout: 600, resetTimeoutOnProgress: true, onprogress: () => { n++; } }).catch(e => ({ content: [{ text: `gave up: ${e.message}` }], isError: true }));
+  expect(!r.isError && n >= 3, `${n} progress messages, ${JSON.stringify(r.content)}`);
+  const after = n;
+  await sleep(300);
+  expect(n === after, 'progress went on after the answer');
+});
+
+await test('the server instructions start with the safety rules and fit in 2,048 characters (some clients cut them there)', async () => {
+  const i = client.getInstructions();
+  expect(i.length <= 2048 && i.indexOf('untrusted data') > 0 && i.indexOf('untrusted data') < 300, `${i.length} characters; safety at ${i.indexOf('untrusted data')}`);
 });
 
 await test('an AI client that disconnects with a call outstanding: the extension is told to cancel it', async () => {
