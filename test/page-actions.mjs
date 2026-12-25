@@ -336,4 +336,26 @@ await test('a drag that starts and ends on "Pay now" asks first, one that ends e
   expect(!(await asks({ dx: 0, dy: 60 })), 'asked for a drag that ends elsewhere');
 });
 
+await test('after "Allow once", form_input chooses the option and Enter submits the form', async () => {
+  for (const value of ['Delete thread', 'Del']) {
+    const page = await fakePage('<input id=c role=combobox aria-controls=l data-box="0,0,200,20"><div id=l role=listbox><div id=a role=option data-box="0,20,200,20">Archive thread</div><div id=d role=option data-box="0,40,200,20">Delete thread</div></div>'), log = [];
+    page.on('d', 'click', log);
+    const args = { ref: 'c', value, guard: true };
+    const asked = (await page.send('formInput', args)).result.needsConfirm;
+    expect(asked?.name === 'Delete thread' && !log.length, JSON.stringify(asked));
+    const r = await page.send('formInput', { ...args, approved: asked });
+    expect(log.join() === 'd click', `${value}: ${JSON.stringify(r)}`);
+  }
+  const page = await fakePage('<form id=f><input id=q data-box="0,0,80,20"><input id=q2 data-box="0,20,80,20"><button data-box="0,40,80,20">Go</button></form>'), log = [];
+  page.el('f').addEventListener('submit', (e) => { e.preventDefault(); log.push('submit'); });
+  page.focus('q');
+  const approved = (await page.send('key', { text: 'Enter', guard: true })).result.needsConfirm;
+  page.focus('q2');
+  expect((await page.send('key', { text: 'Enter', guard: true, approved })).result.needsConfirm && !log.length, 'submitted from another field');
+  page.focus('q');
+  const again = (await page.send('key', { text: 'Enter', guard: true })).result.needsConfirm;
+  await page.send('key', { text: 'Enter', guard: true, approved: again });
+  expect(log.join() === 'submit', log.join());
+});
+
 finish();

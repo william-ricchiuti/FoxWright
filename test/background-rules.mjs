@@ -3,6 +3,7 @@
 // real src/background/index.js runs against a stand-in for Firefox (fake-firefox.mjs).
 //   node test/background-rules.mjs
 import { fakeFirefox, offlineRunner, expect, sleep } from './fake-firefox.mjs';
+import { fakePage } from './fake-page.mjs';
 
 const { test, finish } = offlineRunner('Foxwright background: what reaches the agent and the page');
 const ff = fakeFirefox({ local: { allowed: ['https://a.test', 'https://b.test'] } });
@@ -288,5 +289,60 @@ await test('a click that gets no answer within the limit: the error says that it
   expect(/may have been done/.test(r.error) && /don't simply repeat/.test(r.error), r.error || r.text);
   expect(click.timeoutMs === 30000 && Math.abs(Date.now() - click.sentAt) < 5000, 'the page script cannot tell that the click is late');
 });
+
+// ---------- "Ask before sending, buying or deleting": the answer is about one button ----------
+
+const { state } = await import('../src/background/state.js');
+const row = (id, y) => `<button type=button id=${id} data-box="0,${y},80,20">Delete</button>`;
+/** Click at (10, 110) in a page, let `meanwhile` change it while the window is open, then Allow once. */
+async function clickAllowed(html, meanwhile, trusted, args = { coordinate: [10, 110] }) {
+  const p = await fakePage(`<div id=list>${html}</div>`), pressed = [];
+  p.d.addEventListener('click', e => pressed.push(e.target.id));
+  ff.onContent = async (id, m) => (m.cmd === 'viewport' ? { ok: true, result: { width: 1280, height: 720, dpr: 1, scrollX: 0, scrollY: 0 } } : p.send(m.cmd, m.args));
+  ff.onWindow = async (w) => {
+    meanwhile(p);
+    await ff.answer(w, 'once');
+  };
+  state.confirmActions = true;
+  const n = ff.windows.length;
+  const r = await ff.call(trusted ? '_point' : 'computer', { tabId: 1, action: 'left_click', ...args });
+  state.confirmActions = false;
+  ff.onContent = pageAnswers;
+  ff.onWindow = () => {};
+  expect(ff.windows.length === n + 1, `${ff.windows.length - n} windows; ${r.error || r.text}`);
+  const refused = /^The page changed (after|while) the user/.test(r.error);
+  expect(refused || !r.error, r.error);
+  return trusted ? (refused ? 'refused' : 'clicked') : refused && !pressed.length ? 'refused' : pressed.join();
+}
+const list = p => p.el('list');
+
+for (const trusted of [false, true]) {
+  const how = trusted ? 'trusted input' : 'simulated input';
+  const ok = id => (trusted ? 'clicked' : id);
+  await test(`${how}: Allow once presses the button that was asked about`, async () => {
+    const got = await clickAllowed(row('draft', 100), () => {}, trusted);
+    expect(got === ok('draft'), got);
+    const byRef = await clickAllowed(row('draft', 100) + row('other', 130), () => {}, trusted, { ref: 'draft' });
+    expect(byRef === ok('draft'), byRef);
+  });
+  await test(`${how}: another row's "Delete" that moved to that spot meanwhile is not pressed`, async () => {
+    const pushed = await clickAllowed(row('draft', 100), (p) => {
+      p.el('draft').setAttribute('data-box', '0,120,80,20');
+      list(p).insertAdjacentHTML('afterbegin', row('invoice', 100));
+    }, trusted);
+    expect(pushed === 'refused', pushed);
+    const moved = await clickAllowed(row('draft', 100) + row('invoice', 120), (p) => {
+      p.el('draft').remove();
+      p.el('invoice').setAttribute('data-box', '0,100,80,20');
+    }, trusted);
+    expect(moved === 'refused', moved);
+  });
+  await test(`${how}: a button that the page drew anew is pressed if it is the only one of its name`, async () => {
+    const one = await clickAllowed(row('draft', 100), (p) => { list(p).innerHTML = row('again', 100); }, trusted);
+    expect(one === ok('again'), one);
+    const two = await clickAllowed(row('a', 100) + row('b', 120), (p) => { list(p).innerHTML = row('new', 100) + row('a2', 120); }, trusted);
+    expect(two === 'refused', two);
+  });
+}
 
 finish();

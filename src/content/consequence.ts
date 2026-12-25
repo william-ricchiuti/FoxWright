@@ -8,7 +8,8 @@
 // submitting from a script on any key. It errs on the side of asking.
 import { getAriaRole, getElementAccessibleNameText } from '../../vendor/playwright/injected/roleUtils';
 
-export type Consequence = { role: string; name: string; reason: string; origin: string };
+/** `id` stands for the element this was found on (see judged() in index.ts). */
+export type Consequence = { role: string; name: string; reason: string; origin: string; id?: number };
 
 // Whole words, with simple English endings ("Sending", "Deleted", "Orders" also match: an
 // opt-in confirmation errs on the side of asking).
@@ -94,21 +95,24 @@ function clickableText(el: Element | null): Element | null {
   return null;
 }
 
+/** The control that a click on `el` presses, or something else that is made to be clicked. */
+export function pressedBy(el: Element | null): Element | null {
+  const t = closestDeep(el, ACTIVATABLE);
+  if (t)
+    return t;
+  // A click on a <label> goes to its control: for a button, that presses it.
+  const control = (closestDeep(el, 'label') as HTMLLabelElement | null)?.control;
+  return control?.matches?.(ACTIVATABLE) ? control : clickableText(el);
+}
+
 /** What clicking `el` would set off, if it's consequential; null otherwise. */
 export function clickConsequence(el: Element | null, origin: string): Consequence | null {
-  let t = closestDeep(el, ACTIVATABLE);
-  if (!t) {
-    // A click on a <label> goes to its control: for a button, that presses it.
-    const control = (closestDeep(el, 'label') as HTMLLabelElement | null)?.control;
-    if (control?.matches?.(ACTIVATABLE))
-      t = control;
-  }
-  if (!t) {
-    const c = clickableText(el);
-    const name = c ? nameOf(c) : '';
-    return c && WORDS.test(name) ? { role: 'element', name, reason: LABEL_REASON, origin } : null;
-  }
+  const t = pressedBy(el);
+  if (!t)
+    return null;
   const name = nameOf(t);
+  if (!t.matches(ACTIVATABLE))
+    return WORDS.test(name) ? { role: 'element', name, reason: LABEL_REASON, origin } : null;
   const role = roleOf(t);
   if (submitsForm(t))
     return { role, name, reason: 'submits a form', origin };
@@ -249,7 +253,22 @@ export function optionConsequence(value: string, origin: string): Consequence | 
   return WORDS.test(name) ? { role: 'option', name, reason: LABEL_REASON, origin } : null;
 }
 
-/** Same element as the one the person approved (role, name and reason unchanged)? */
+/** What Enter or Space on the focused `el` presses: the option it highlights, if that is what counts, or `el`. */
+export function pressedByKey(el: Element | null, origin: string): Element | null {
+  const active = el && activeDescendant(el);
+  return active && clickConsequence(active, origin) ? pressedBy(active) : el;
+}
+
+/** Is `t` a button or link, and the only one in sight whose click means `c`? */
+export function isOnlyOne(t: Element | null, c: Consequence): boolean {
+  const means = (e: Element) => e.matches(ACTIVATABLE) && e.getBoundingClientRect().width > 0 && sameConsequence(clickConsequence(e, c.origin), c);
+  const another = (root: Document | ShadowRoot): boolean => Array.from(root.querySelectorAll('*')).some((e) => {
+    const inner = (e as any).openOrClosedShadowRoot ?? e.shadowRoot;
+    return e !== t && means(e) || !!inner && another(inner);
+  });
+  return !!t && means(t) && !another(document);
+}
+
 /** The person confirmed `b`: is `a` the same action, on the same site? (The page may have moved
  *  to another site, even an approved one, while the confirmation window was open.) */
 export function sameConsequence(a: Consequence | null, b: any): boolean {

@@ -1261,9 +1261,9 @@ async function pinnedOrigin(tabId, frameId, checked) {
   return checked;
 }
 
-/** Same consequential target (role, name and reason), as the content script's sameConsequence. */
+/** Same consequential target? The page script keeps the id only for the element the person was asked about (judged() there). */
 function sameConseq(a, b) {
-  return !!a && !!b && a.role === b.role && a.name === b.name && a.reason === b.reason;
+  return !!a && !!b && a.id === b.id && a.role === b.role && a.name === b.name && a.reason === b.reason;
 }
 
 // ---------- tools ----------
@@ -1880,14 +1880,14 @@ export const tools = {
     const dragTo = args.action === 'left_click_drag' && Array.isArray(args.drag_to) ? args.drag_to : null;
     const guard = state.confirmActions && (CONFIRM_CLICKS.has(args.action) || !!dragTo);
     const tab = await tabForPageTool(args, act ? 'full' : 'read');
-    const find = async () => {
+    const find = async (approved) => {
       if (args.ref)
-        return sendContent(tab.id, frameForRef(tab.id, args.ref), 'refPoint', { ref: args.ref, guard });
+        return sendContent(tab.id, frameForRef(tab.id, args.ref), 'refPoint', { ref: args.ref, guard, approved });
       if (!Array.isArray(args.coordinate))
         return null;
       const c = await toCss(tab, args.coordinate);
       const drag = dragTo ? { dx: dragTo[0] / c.scale - c.x, dy: dragTo[1] / c.scale - c.y } : undefined;
-      return sendContent(tab.id, 0, 'locate', { x: c.x, y: c.y, guard, drag });
+      return sendContent(tab.id, 0, 'locate', { x: c.x, y: c.y, guard, drag, approved });
     };
     let p = await find();
     if (!p)
@@ -1901,7 +1901,7 @@ export const tools = {
       await confirmAction(tab, p.conseq, args.action_summary);
       // The confirmation can stay open for minutes: the page may have moved or replaced the target.
       // Locate it again, and click only if it is still what the user confirmed.
-      const again = await find();
+      const again = await find(p.conseq);
       if (!again || !sameConseq(again.conseq, p.conseq) || frameIdFromPrefix(tab.id, again.prefix) !== frameId)
         throw new Error(`The page changed while the user was confirming "${p.conseq.name || p.conseq.role}", so Foxwright didn't click. Check the page (read_page or a screenshot) and try again.`);
       p = again;
@@ -1946,7 +1946,7 @@ export const tools = {
     if (f.conseq) {
       await confirmAction(tab, f.conseq, args.action_summary);
       // Focus may have moved while the user was answering: type only into what they confirmed.
-      const again = await sendContent(tab.id, 0, 'focusInfo', { guard });
+      const again = await sendContent(tab.id, 0, 'focusInfo', { guard, approved: f.conseq });
       if (!sameConseq(again.conseq, f.conseq) || frameIdFromPrefix(tab.id, again.prefix) !== frameId)
         throw new Error(`Focus moved while the user was confirming "${f.conseq.name || f.conseq.role}", so Foxwright didn't ${args.action === 'type' ? 'type' : 'press the keys'}. Check the page and try again.`);
       f = { ...f, target: again.target, editable: again.editable };
