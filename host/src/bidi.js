@@ -292,12 +292,12 @@ export class Bidi {
     return t.contexts?.[0]?.url;
   }
 
-  /** Sends input. If Firefox reports an error part-way, whatever is still held down is let go (`dragFrom`: see letGo). */
-  async perform(context, actions, dragFrom) {
+  /** Sends input. If Firefox reports an error part-way, whatever is still held down is let go (`drag`: see letGo). */
+  async perform(context, actions, drag) {
     try {
       return await this.cmd('input.performActions', { context, actions });
     } catch (e) {
-      await this.letGo(context, dragFrom);
+      await this.letGo(context, drag);
       throw e;
     }
   }
@@ -307,16 +307,18 @@ export class Bidi {
    * commands: after a ctrl+click that failed, the next text would arrive as Ctrl+letter shortcuts,
    * and with the button still down the next click would do nothing.
    * releaseActions lets go of the button where the pointer is. For a drag cut short that may still
-   * be the button or link it started on, and down plus up on one element is a click: so the pointer
-   * first moves to the corner of the page farthest from `dragFrom` ([x, y], the start of the drag).
+   * be the button or link it started on, and down plus up on one element is a click. So for `drag`
+   * ({ at: [x, y], sideways }) the pointer first leaves across the drag's direction, to the farther
+   * edge of the page: a slider or a divider that was being dragged stays where it had got to.
    */
-  async letGo(context, dragFrom) {
+  async letGo(context, drag) {
     if (!this.ws)
       return; // the session is over, and its input state with it
-    if (dragFrom) {
+    if (drag) {
       const size = await this.cmd('script.evaluate', { expression: 'innerWidth + "," + innerHeight', target: { context, sandbox: 'foxwright' }, awaitPromise: false, resultOwnership: 'none' }, 3000).catch(() => null);
       const [w, h] = (/^(\d+),(\d+)$/.exec(size?.result?.value) || [0, 1, 1]).slice(1).map(Number);
-      const away = [dragFrom[0] < w / 2 ? w - 1 : 0, dragFrom[1] < h / 2 ? h - 1 : 0];
+      const [x, y] = drag.at;
+      const away = drag.sideways ? [x, y < h / 2 ? h - 1 : 0] : [x < w / 2 ? w - 1 : 0, y];
       await this.cmd('input.performActions', { context, actions: mouse([{ type: 'pointerMove', x: away[0], y: away[1], origin: 'viewport', duration: 0 }, { type: 'pointerUp', button: 0 }]) }, 3000).catch(() => {});
     }
     await this.cmd('input.releaseActions', { context }, 3000).catch(() => {});
@@ -402,8 +404,8 @@ export class Bidi {
 
   /**
    * A drag in a few steps, with `guard` (async; throws to stop: Stop pressed, page moved) before
-   * each. If it stops part-way, or Firefox reports an error, the button is let go away from where the
-   * drag started (see letGo), so the page isn't left with a button held down and doesn't get a
+   * each. If it stops part-way, or Firefox reports an error, the button is let go away from the
+   * drag's path (see letGo), so the page isn't left with a button held down and doesn't get a
    * click, and the error says the drag was cut short.
    */
   async drag(context, sx, sy, ex, ey, guard = async () => {}) {
@@ -413,20 +415,24 @@ export class Bidi {
     for (let i = 1; i <= steps; i += 4)
       parts.push([i, i + 1, i + 2, i + 3].filter(k => k <= steps).map(k => move(k, 20)));
     parts[parts.length - 1].push({ type: 'pointerUp', button: 0 });
+    // Where the pointer is for certain: the end of the last part that Firefox carried out.
+    const now = { at: [Math.round(sx), Math.round(sy)], sideways: Math.abs(ex - sx) >= Math.abs(ey - sy) };
     for (let i = 0; i < parts.length; i++) {
       try {
         await guard();
       } catch (e) {
         if (i > 0) {
-          await this.letGo(context, [sx, sy]);
+          await this.letGo(context, now);
           e.message += CUT_SHORT;
         }
         throw e;
       }
-      await this.perform(context, mouse(parts[i]), [sx, sy]).catch((e) => {
+      await this.perform(context, mouse(parts[i]), now).catch((e) => {
         e.message += CUT_SHORT;
         throw e;
       });
+      const last = parts[i].findLast(a => a.type === 'pointerMove');
+      now.at = [last.x, last.y];
     }
   }
 

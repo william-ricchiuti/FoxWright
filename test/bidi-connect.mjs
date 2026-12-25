@@ -188,6 +188,13 @@ for (const [what, start, stop] of [
   check(err && /cut short/.test(err.message) && ff.held.size === 0 && ff.clicks.length === 1 && far(ff.clicks[0].down, ff.clicks[0].up),
     `a drag ${what}: the button is let go, far from where it went down (there it would be a click)`, `error ${err?.message}, held ${[...ff.held]}, released ${JSON.stringify(ff.clicks)}`);
 }
+for (const [what, to, axis] of [['sideways (a slider)', [600, 104], 0], ['down (a list)', [104, 600], 1]]) {
+  let calls = 0;
+  ff.clicks = [];
+  await bidi.drag(T, 100, 100, ...to, async () => { if (++calls === 3) throw new Error('paused'); }).catch(() => {});
+  const [down, up] = [ff.clicks[0].down, ff.clicks[0].up];
+  check(up[axis] > down[axis] && up[axis] < 300 && Math.abs(up[1 - axis] - down[1 - axis]) > 300, `a stopped drag ${what} stays where it had got to along its direction`, JSON.stringify(ff.clicks));
+}
 ff.clicks = [];
 await bidi.click(T, 50, 60);
 check(ff.clicks.length === 1 && String(ff.clicks[0].down) === '50,60', 'the next click after a failed drag is a real click', JSON.stringify(ff.clicks));
