@@ -9,12 +9,12 @@
     "subfolder": "host",
     "url": "https://github.com/william-ricchiuti/FoxWright"
   },
-  "version": "0.9.1",
+  "version": "0.10.0",
   "packages": [
     {
       "registryType": "npm",
       "identifier": "foxwright-firefox",
-      "version": "0.9.1",
+      "version": "0.10.0",
       "runtimeHint": "npx",
       "transport": {
         "type": "stdio"

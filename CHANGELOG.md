@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.10.0 (2026-12-25)
 
 Fixes from two independent reviews: secrets in the page outline and in screenshots, what Stop ends, pages you haven't approved, and simulated input that did something else than a person's click or key would. No new permissions and no new data collection. Update both parts: Firefox updates the extension from addons.mozilla.org, and `npx foxwright-firefox@latest setup` updates the helper (then restart your AI app).
 
