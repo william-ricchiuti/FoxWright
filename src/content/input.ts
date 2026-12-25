@@ -212,8 +212,17 @@ function isInViewport(r: DOMRect) {
   return r.bottom > 0 && r.right > 0 && r.top < innerHeight && r.left < innerWidth;
 }
 
+/** Is this point of `el` cut off by a box around it that scrolls or clips (a long menu, a table)? */
+function clippedAt(el: Element, x: number, y: number) {
+  return chain(el).slice(1).some((e) => {
+    const cs = getComputedStyle(e), r = e.getBoundingClientRect();
+    return e !== document.body && e !== document.documentElement
+      && (/(auto|scroll|hidden|clip)/.test(cs.overflowX) && (x < r.left || x > r.right) || /(auto|scroll|hidden|clip)/.test(cs.overflowY) && (y < r.top || y > r.bottom));
+  });
+}
+
 /** Scroll a ref'd element into view and pick a point on it that actually hits it. */
-export function pointForRef(ref: string): { el: Element; x: number; y: number; covered: Element | null } {
+export function pointForRef(ref: string, scrolled = false): { el: Element; x: number; y: number; covered: Element | null } {
   const el = resolveRef(ref);
   let r = el.getBoundingClientRect();
   if (!isInViewport(r) || r.top < 0 || r.bottom > innerHeight)
@@ -234,6 +243,11 @@ export function pointForRef(ref: string): { el: Element; x: number; y: number; c
       return { el, x, y, covered: null };
     if (!covered)
       covered = hit;
+  }
+  // In the window, but out of sight in its own list: what lies at that spot is something else.
+  if (!scrolled && clippedAt(el, candidates[0][0], candidates[0][1])) {
+    el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' as ScrollBehavior });
+    return pointForRef(ref, true);
   }
   return { el, x: candidates[0][0], y: candidates[0][1], covered };
 }

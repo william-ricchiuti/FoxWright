@@ -128,6 +128,19 @@ await test('a page whose <body> is what scrolls', async () => {
   expect(page.d.body.scrollTop === 300 && page.root.scrollTop === 300, `${page.d.body.scrollTop}, ${page.root.scrollTop}`);
 });
 
+await test('an option scrolled out of sight in its own list is scrolled to before a real click is aimed at it', async () => {
+  const page = await fakePage('<div id=list style="overflow-y:auto" data-box="0,0,200,100"><div id=o data-box="0,300,200,20">Option 40</div></div><button id=del data-box="0,290,300,60">Delete</button><button id=low data-box="0,400,80,20">Low</button><div id=over data-box="0,400,300,60">Banner</div>');
+  let scrolls = 0;
+  page.w.Element.prototype.scrollIntoView = function () {
+    scrolls++;
+    this.setAttribute('data-box', '0,40,200,20');
+  };
+  const { result } = await page.send('refPoint', { ref: 'o' });
+  expect(scrolls === 1 && result.y === 50, JSON.stringify(result));
+  await page.send('refPoint', { ref: 'low' }); // covered, not cut off: scrolling would not help
+  expect(scrolls === 1, `${scrolls} scrolls`);
+});
+
 // ---------- Stop ----------
 
 const COMBO = `<input id=c role=combobox aria-controls=list data-box="0,0,200,20"><ul id=list role=listbox></ul>`;
