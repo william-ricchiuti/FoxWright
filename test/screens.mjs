@@ -204,6 +204,60 @@ await test('a permission window that waits shows in the badge, the toolbar title
   expect(other.every(x => x === undefined), 'a web page got an answer');
 });
 
+await test('popup: the shortcut next to Pause is the one that is set now', async () => {
+  const status = await fromPopup({ kind: 'status' });
+  const with_ = async (shortcut, os) => {
+    const w = await openPage('popup', async () => status, { os, api: { commands: { getAll: async () => [{ name: 'pause-agent', shortcut }] } } });
+    return `${w.$('pause-key').textContent} ${w.$('pause').getAttribute('aria-keyshortcuts')}`;
+  };
+  for (const [shortcut, os, want] of [['Alt+Shift+K', 'linux', '(Alt+Shift+K) Alt+Shift+K'], ['Ctrl+Shift+Y', 'win', '(Ctrl+Shift+Y) Control+Shift+Y'], ['Alt+Shift+K', 'mac', '(Option+Shift+K) Alt+Shift+K'], ['MacCtrl+Shift+U', 'mac', '(Control+Shift+U) Control+Shift+U'], ['', 'linux', ' null']]) {
+    const got = await with_(shortcut, os);
+    expect(got === want, `${shortcut || 'removed'} on ${os}: "${got}"`);
+  }
+});
+
+await test('popup: says so when website access is turned off in Firefox\'s add-on settings', async () => {
+  const status = await fromPopup({ kind: 'status' });
+  const with_ = on => openPage('popup', async () => status, { api: { permissions: { contains: async ({ origins }) => { expect(origins[0] === '<all_urls>'); return on; } } } });
+  let w = await with_(true);
+  expect(!shown(w, w.$('no-access')), 'a warning although access is on');
+  w = await with_(false);
+  expect(shown(w, w.$('no-access')) && /about:addons/.test(w.$('no-access').textContent), 'no warning');
+});
+
+await test('popup: with two update notes, the command stands right under the note it belongs to', async () => {
+  const { versionNotes } = await import('../src/background/compat.js');
+  const notes = versionNotes({ connected: true, version: '0.9.1', helperVersion: '0.8.0', oldClientAt: Date.now() });
+  const w = await openPage('popup', async () => ({ ...await fromPopup({ kind: 'status' }), connected: true, versionNotes: notes }));
+  const text = [...w.$('version-warn').children].map(e => e.textContent);
+  expect(shown(w, w.$('version-warn')) && text.length === 3, JSON.stringify(text));
+  expect(/from a terminal, .*:$/.test(text[0]) && text[1] === 'npx foxwright-firefox@latest setup' && /^An AI client is still running an older/.test(text[2]), JSON.stringify(text));
+});
+
+// ---- the setup page ----
+await test('setup page: "Connected" is about the helper; it also says whether an AI app is connected and when Foxwright is paused', async () => {
+  const base = { ...await fromPopup({ kind: 'status' }), connected: true, helperVersion: '0.9.1', errorKind: null, versionNotes: [], paused: false };
+  const say = async (more) => {
+    const w = await openPage('welcome', async () => ({ ...base, ...more }));
+    return `${w.$('live').textContent} | ${shown(w, w.$('app-state')) ? w.$('app-state').textContent : ''}`;
+  };
+  expect(/^Connected \| No AI app is connected yet/.test(await say({ clients: 0 })), await say({ clients: 0 }));
+  expect(/^Connected \| Your AI app is connected/.test(await say({ clients: 1 })), await say({ clients: 1 }));
+  expect(/^Connected \| Foxwright is paused/.test(await say({ clients: 1, paused: true })), await say({ clients: 1, paused: true }));
+  expect(await say({ connected: false, errorKind: 'not-installed' }) === 'Helper not found | ', await say({ connected: false, errorKind: 'not-installed' }));
+});
+
+await test('setup page: names the shortcut that is set now, or says that there is none', async () => {
+  const status = await fromPopup({ kind: 'status' });
+  const with_ = async (shortcut, os) => {
+    const w = await openPage('welcome', async () => status, { os, api: { commands: { getAll: async () => [{ name: 'pause-agent', shortcut }] } } });
+    return [w.$('stop-key'), w.$('stop-key-none')].filter(e => shown(w, e)).map(e => e.textContent).join();
+  };
+  expect(await with_('Alt+Shift+K', 'mac') === 'Option+Shift+K', await with_('Alt+Shift+K', 'mac'));
+  expect(await with_('Ctrl+Shift+Y', 'win') === 'Ctrl+Shift+Y', await with_('Ctrl+Shift+Y', 'win'));
+  expect(/^a keyboard shortcut \(none is set/.test(await with_('', 'linux')), await with_('', 'linux'));
+});
+
 // ---- the permission window ----
 const QUESTION = {
   site: { type: 'site', origin: BANK, tabTitle: 'Bank' },

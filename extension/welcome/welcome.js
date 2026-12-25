@@ -69,6 +69,19 @@ async function applyPlatform(force) {
   applyClient();
 }
 
+// The Stop shortcut as it is set now: the person can change or remove it in about:addons.
+// The same names as in popup.js: on a Mac, Alt is the Option key and Ctrl means Command.
+const MAC_KEYS = { Alt: 'Option', Ctrl: 'Command', MacCtrl: 'Control' };
+async function showShortcut() {
+  const stop = (await browser.commands?.getAll?.())?.find(c => c.name === 'pause-agent');
+  if (!stop)
+    return;
+  const mac = document.documentElement.dataset.os === 'mac';
+  $('stop-key').textContent = (stop.shortcut || '').split('+').map(k => (mac && MAC_KEYS[k]) || k).join('+');
+  $('stop-key').hidden = !stop.shortcut;
+  $('stop-key-none').hidden = !!stop.shortcut;
+}
+
 $('copy').addEventListener('click', async () => {
   const text = $('cmd').textContent;
   let ok = false;
@@ -127,6 +140,13 @@ function render(s) {
   if ($('live').textContent !== live)
     $('live').textContent = live;
   $('diag').textContent = diag;
+  // "Connected" is about the helper. Whether an AI app uses it, and whether Foxwright may act, is separate.
+  const app = !s.connected ? ''
+    : s.paused ? 'Foxwright is paused: the agent can\'t do anything until you press Resume in the toolbar popup.'
+      : s.clients ? 'Your AI app is connected too.' : 'No AI app is connected yet. That is step 3.';
+  if ($('app-state').textContent !== app)
+    $('app-state').textContent = app;
+  $('app-state').hidden = !app;
   $('auto-note').hidden = !!s.connected;
   $('retry').hidden = !!s.connected;
   $('step-install').classList.toggle('done', !!s.connected);
@@ -172,10 +192,11 @@ document.addEventListener('visibilitychange', () => {
     retryDelay = 2000;
     refresh();
     scheduleRetry();
+    showShortcut().catch(() => {}); // changed in about:addons meanwhile?
   }
 });
 
-applyPlatform();
+applyPlatform().then(showShortcut).catch(() => {});
 refresh(true);
 setInterval(refresh, 1500);
 scheduleRetry();

@@ -39,9 +39,11 @@
     <div class="btns"><button id="help" type="button" class="primary">Setup help</button><button id="retry" type="button">Try again</button></div>
   </section>
 
-  <section id="version-warn" class="card warn" hidden aria-labelledby="version-text">
-    <p id="version-text"></p>
-    <pre id="version-cmd" hidden><code id="version-cmd-text"></code></pre>
+  <section id="version-warn" class="card warn" hidden aria-label="Versions"></section>
+
+  <section id="no-access" class="card warn" hidden aria-label="Website access">
+    <p>Firefox's add-on settings have turned off Foxwright's access to websites, so the agent can't use the sites below, except any you allowed in those settings.</p>
+    <p class="fine">To turn it back on: open about:addons, choose Foxwright, then Permissions.</p>
   </section>
 
   <section class="card" aria-labelledby="sites-title">

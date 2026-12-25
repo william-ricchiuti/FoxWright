@@ -9,6 +9,7 @@ const setText = (id, t) => setTextEl($(id), t);
 let wasPaused = null;
 let recentKey = '';
 let sitesKey = '';
+let notesKey = '[]';
 
 /** What to tell the person when the helper isn't connected (see errorKind in native.js). */
 function diagnosis(s) {
@@ -48,11 +49,24 @@ function render(s) {
   }
   // Different versions, or an AI client that needs a restart: what to do depends on which side is older.
   const notes = s.versionNotes || [];
-  const cmd = notes.find(n => n.cmd)?.cmd || '';
   $('version-warn').hidden = !notes.length;
-  setText('version-text', notes.map(n => n.text).join(' '));
-  $('version-cmd').hidden = !cmd;
-  setText('version-cmd-text', cmd);
+  const nk = JSON.stringify(notes);
+  if (nk !== notesKey) {
+    notesKey = nk;
+    $('version-warn').textContent = '';
+    for (const n of notes) { // each with its own command right under it
+      const p = document.createElement('p');
+      p.textContent = n.text;
+      $('version-warn').append(p);
+      if (n.cmd) {
+        const code = document.createElement('code');
+        code.textContent = n.cmd;
+        const pre = document.createElement('pre');
+        pre.append(code);
+        $('version-warn').append(pre);
+      }
+    }
+  }
   for (const r of document.querySelectorAll('input[name=mode]')) {
     r.checked = r.value === s.mode;
     r.disabled = !!s.managedMode;
@@ -196,11 +210,30 @@ for (const r of document.querySelectorAll('input[name=mode]'))
   r.addEventListener('change', () => act({ kind: 'setMode', mode: r.value }));
 $('confirm-actions').addEventListener('change', () => act({ kind: 'setConfirmActions', on: $('confirm-actions').checked }));
 
-// Firefox maps Alt in the shortcut to Option on a Mac.
-browser.runtime.getPlatformInfo().then((p) => {
-  if (p.os === 'mac')
-    setText('pause-key', '(Option+Shift+K)');
-}).catch(() => {});
+// The Stop shortcut as it is set now: the person can change or remove it in about:addons.
+// The same names as in welcome.js: on a Mac, Alt is the Option key and Ctrl means Command.
+const MAC_KEYS = { Alt: 'Option', Ctrl: 'Command', MacCtrl: 'Control' };
+const ARIA_KEYS = { Ctrl: 'Control', MacCtrl: 'Control', Command: 'Meta' };
+async function showShortcut() {
+  const { os } = await browser.runtime.getPlatformInfo();
+  const stop = (await browser.commands?.getAll?.())?.find(c => c.name === 'pause-agent');
+  const keys = (stop ? stop.shortcut || '' : 'Alt+Shift+K').split('+').filter(Boolean);
+  setText('pause-key', keys.length ? `(${keys.map(k => (os === 'mac' && MAC_KEYS[k]) || k).join('+')})` : '');
+  if (keys.length)
+    $('pause').setAttribute('aria-keyshortcuts', keys.map(k => (os === 'mac' && k === 'Ctrl' ? 'Meta' : ARIA_KEYS[k] || k)).join('+'));
+  else
+    $('pause').removeAttribute('aria-keyshortcuts');
+}
+showShortcut().catch(() => {});
+
+/** Website access can be turned off for an add-on in about:addons; the approvals listed here then don't help. */
+async function checkAccess() {
+  $('no-access').hidden = await browser.permissions?.contains?.({ origins: ['<all_urls>'] }) !== false;
+}
 
 act({ kind: 'status', initial: true });
-setInterval(() => act({ kind: 'status' }), 1500);
+checkAccess().catch(() => {});
+setInterval(() => {
+  act({ kind: 'status' });
+  checkAccess().catch(() => {});
+}, 1500);
