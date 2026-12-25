@@ -2144,8 +2144,9 @@ function armClickProbe() {
   const describe = (el) => {
     const tag = el.tagName.toLowerCase();
     const role = el.getAttribute('role');
-    const secret = tag === 'input' && (el.type === 'password' || /cc-|password/.test(el.getAttribute('autocomplete') || ''));
-    const text = tag === 'body' || tag === 'html' ? '' : (el.textContent || '').slice(0, 200);
+    // The page script's own test (same isolated world); the rest is for a page without that script.
+    const secret = !!g.__foxwrightSecret?.(el) || (tag === 'input' && (el.type === 'password' || /cc-|password/.test(el.getAttribute('autocomplete') || '')));
+    const text = secret || tag === 'body' || tag === 'html' ? '' : (el.textContent || '').slice(0, 200);
     const label = (el.getAttribute('aria-label') || text.trim() || (secret ? '' : el.value) || el.getAttribute('title') || el.getAttribute('placeholder') || '').trim().replace(/\s+/g, ' ').slice(0, 60);
     return `<${tag}${el.id ? `#${el.id}` : ''}${role ? ` role=${role}` : ''}>${label ? ` "${label}"` : ''}`;
   };

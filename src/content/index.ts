@@ -5,7 +5,7 @@ import * as input from './input';
 import { pageText } from './text';
 import { waitCheck, uiAfter } from './wait';
 import { showActivity, hideActivity, dodgePill } from './overlay';
-import { watchSecrets, isSecretInput } from './secrets';
+import { watchSecrets, isSecretInput, heldLength } from './secrets';
 
 watchSecrets();
 import { AGENT_WINDOW_MS, type Hooks } from './hooks';
@@ -111,7 +111,7 @@ function secretRects() {
   const out: { x: number, y: number, w: number, h: number }[] = [];
   const walk = (root: Document | ShadowRoot) => {
     for (const el of Array.from(root.querySelectorAll('*'))) {
-      if (el instanceof HTMLInputElement && el.value && isSecretInput(el)) {
+      if (isSecretInput(el) && heldLength(el)) {
         const r = el.getBoundingClientRect();
         if (r.width > 0 && r.height > 0)
           out.push({ x: r.left, y: r.top, w: r.width, h: r.height });

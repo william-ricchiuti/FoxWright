@@ -4,7 +4,7 @@
 
 import { generateAriaTree, renderAriaTreeAsJSON } from '../../vendor/playwright/injected/ariaSnapshot';
 import { renderAriaSnapshotAsYaml } from '../../vendor/playwright/isomorphic/ariaSnapshotRenderer';
-import { isSecretInput } from './secrets';
+import { isSecretInput, ownText } from './secrets';
 
 declare const browser: any;
 
@@ -336,15 +336,15 @@ function tokens(s: string): string[] {
  */
 function plainName(el: Element): string {
   const h = el as HTMLElement;
-  const labelledBy = (el.getAttribute('aria-labelledby') || '').split(/\s+/).filter(Boolean).map(id => el.ownerDocument.getElementById(id)?.textContent || '').join(' ');
+  const labelledBy = (el.getAttribute('aria-labelledby') || '').split(/\s+/).filter(Boolean).map(id => ownText(el.ownerDocument.getElementById(id))).join(' ');
   let n = el.getAttribute('aria-label') || labelledBy;
   if (!n && (h instanceof HTMLInputElement || h instanceof HTMLTextAreaElement || h instanceof HTMLSelectElement)) {
     const buttonish = h instanceof HTMLInputElement && /^(submit|button|reset|image)$/.test(h.type);
-    n = h.labels?.[0]?.textContent || (h instanceof HTMLSelectElement ? '' : h.placeholder) || el.getAttribute('title')
+    n = ownText(h.labels?.[0] || null) || (h instanceof HTMLSelectElement ? '' : h.placeholder) || el.getAttribute('title')
       || (buttonish ? (h as HTMLInputElement).value || el.getAttribute('alt') || '' : '')
       || (isSecretInput(h) ? '(password field)' : h instanceof HTMLTextAreaElement ? '(text area)' : h instanceof HTMLSelectElement ? '(list)' : `(${(h as HTMLInputElement).type || 'text'} field)`);
   }
-  n = n || h.textContent || el.getAttribute('title') || '';
+  n = n || ownText(h) || el.getAttribute('title') || '';
   return n.replace(/\s+/g, ' ').trim().slice(0, 100);
 }
 

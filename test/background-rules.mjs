@@ -101,4 +101,50 @@ await test('typing that takes too long is stopped in the page, and the error say
   expect(page.log.at(-1) === 'cancel' && /Part of it may have been done/.test(r.error), `page got ${page.log}; ${r.error || r.text}`);
 });
 
+const outline = { yaml: '', docId: 'd1', iframes: [], asked: [] };
+const readTab = () => {
+  ff.addTab(5, 'https://a.test/list');
+  ff.onContent = async (id, m) => {
+    if (m.cmd === 'snapshot') {
+      outline.asked.push(m.args);
+      return { ok: true, result: outline.redirect !== undefined && m.args.ref_id ? { frameRedirect: outline.redirect } : { yaml: outline.yaml, iframes: [], title: 'T', url: 'https://a.test/list', readyState: 'complete', docId: outline.docId, viewport: { width: 800, height: 600, scrollX: 0, scrollY: 0, scrollHeight: 900 } } };
+    }
+    if (m.cmd === 'pageText') {
+      outline.words = m.args.words;
+      return { ok: true, result: { title: 'T', url: 'https://a.test/list', ...outline.text } };
+    }
+    return { ok: true, result: true };
+  };
+};
+
+// ---------- where a real click landed ----------
+
+await test('a click that lands on a one-time code or card number does not report its value', async () => {
+  const { JSDOM } = await import('jsdom');
+  const dom = new JSDOM('<input id=otp value=987654><textarea id=key>hunter2</textarea><input id=nick value=Ada>', { runScripts: 'outside-only' });
+  const w = dom.window;
+  let probe;
+  const own = browser.scripting.executeScript;
+  browser.scripting.executeScript = async (o) => {
+    if (/__foxwrightClickProbe/.test(String(o.func)))
+      probe ||= String(o.func);
+    return own(o);
+  };
+  readTab();
+  await ff.call('_click_arm', { tabId: 5, action: 'left_click', x: 1, y: 1 });
+  browser.scripting.executeScript = own;
+  expect(probe, 'the click probe was not injected');
+  // The page script sets this in the same world; which fields it means is page-outline.mjs's subject.
+  w.__foxwrightSecret = e => e.id === 'otp' || e.id === 'key';
+  const landed = (id) => {
+    const added = [];
+    w.addEventListener = (t, f) => added.push(f);
+    w.eval(`(${probe})()`);
+    const el = w.document.getElementById(id);
+    added[0]({ isTrusted: true, composedPath: () => [el], clientX: 1, clientY: 1 });
+    return w.__foxwrightClickProbe.hit[0];
+  };
+  expect(landed('otp') === '<input#otp>' && landed('key') === '<textarea#key>' && landed('nick') === '<input#nick> "Ada"', [landed('otp'), landed('key'), landed('nick')].join(' '));
+});
+
 finish();

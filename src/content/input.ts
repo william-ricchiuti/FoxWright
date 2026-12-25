@@ -92,7 +92,7 @@ export function describe(el: Element | null): string {
   const role = el.getAttribute('role');
   const isPassword = isSecretInput(el);
   // textContent (not innerText): innerText forces layout of the whole subtree, and the focused element is often <body>.
-  const text = tag === 'body' || tag === 'html' ? '' : (el.textContent || '').slice(0, 200);
+  const text = isPassword || tag === 'body' || tag === 'html' ? '' : (el.textContent || '').slice(0, 200);
   const value = isPassword ? '' : (el as HTMLInputElement).value;
   const label = (el.getAttribute('aria-label') || text.trim() || value || el.getAttribute('title') || el.getAttribute('placeholder') || '').trim().replace(/\s+/g, ' ').slice(0, 60);
   return `<${tag}${id}${role ? ` role=${role}` : ''}>${label ? ` "${label}"` : ''}`;
@@ -1088,7 +1088,7 @@ function valueOf(el: Element | null): string | undefined {
   if (isTextField(el) || el instanceof HTMLSelectElement)
     return isSecretInput(el) ? '(password field)' : String((el as any).value).slice(0, 500);
   if (isContentEditable(el))
-    return el.innerText.slice(0, 500);
+    return isSecretInput(el) ? '(password field)' : el.innerText.slice(0, 500);
   return undefined;
 }
 

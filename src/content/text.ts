@@ -1,4 +1,5 @@
 // get_page_text: readable text of the page, preferring the main article.
+import { isSecretInput, secretValueText } from './secrets';
 
 /**
  * A page that is essentially one big <pre> (plain-text files, logs, source code shown by Firefox):
@@ -17,6 +18,16 @@ function mainPre(body: HTMLElement, bodyLen: number): HTMLPreElement | null {
   return best && len > 200 && len >= bodyLen * 0.8 ? best : null;
 }
 
+/** What is typed into an editor the page masks with CSS is not for the agent: innerText includes it. */
+function hideMasked(text: string): string {
+  for (const el of Array.from(document.querySelectorAll<HTMLElement>('[contenteditable]'))) {
+    const held = isSecretInput(el) ? (el.innerText || '').trim() : '';
+    if (held)
+      text = text.split(held).join(secretValueText(el));
+  }
+  return text;
+}
+
 export function pageText(args: { maxChars?: number } = {}) {
   const max = args.maxChars ?? 5000000;
   const body = document.body;
@@ -33,7 +44,7 @@ export function pageText(args: { maxChars?: number } = {}) {
       text = text.slice(0, max);
     return { title: document.title, url: location.href, text, source: 'pre (plain text, shown as is)', truncated, totalChars, preformatted: true };
   }
-  const bodyText = body.innerText || '';
+  const bodyText = hideMasked(body.innerText || '');
   const candidates = Array.from(document.querySelectorAll<HTMLElement>('article, main, [role="main"], #content, #main, .post, .article, .entry-content'));
   let best: HTMLElement | null = null;
   let bestLen = 0;
@@ -47,7 +58,7 @@ export function pageText(args: { maxChars?: number } = {}) {
   let source = 'body';
   let text = bodyText;
   if (best && bestLen > 400 && bestLen > bodyText.length * 0.35) {
-    text = best.innerText;
+    text = hideMasked(best.innerText);
     source = best.tagName.toLowerCase() + (best.id ? '#' + best.id : '');
   }
   // The lookbehind makes each run of spaces be tried once, not once per space (megabytes of
