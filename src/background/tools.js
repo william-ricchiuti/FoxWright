@@ -2,7 +2,7 @@
 // agents (and skills written for Chrome) work unchanged.
 /* global browser */
 import { state, publicStatus, cleanSummary, PAUSED_MSG, assertLive } from './state.js';
-import { groupTabs, ensureGroup, createAgentTab, requireTab, ensurePermission, ensureOriginPermission, ensureFramePermission, isFrameAllowed, frameOriginOf, isAllowed, originOf, ensureContent, sendContent, frameForRef, frameIdFromPrefix, frameOrigin, showActivity, checkAccessible, noteContainer, addToGroup, injectPageHooks, ensureFrameLevel, isReadingKeys, hostAccessRevoked, hostAccessError, levelOf } from './tabs.js';
+import { groupTabs, ensureGroup, createAgentTab, requireTab, ensurePermission, ensureOriginPermission, ensureFramePermission, isFrameAllowed, frameOriginOf, isAllowed, originOf, ensureContent, sendContent, frameForRef, frameIdFromPrefix, frameOrigin, showActivity, checkAccessible, noteContainer, addToGroup, injectPageHooks, ensureFrameLevel, isReadingKeys, hostAccessRevoked, hostAccessError, levelOf, shownPage } from './tabs.js';
 import { askUser, cancelPairPrompts } from './prompt.js';
 import { netLog, docTypes } from './netlog.js';
 import { extractPdfText, PdfError } from './pdftext.js';
@@ -1020,7 +1020,7 @@ async function afterAction(tab, before, r) {
     if (o && !isAllowed(o, tab.id))
       extra.push(`The page navigated to ${o}, a site the user hasn't approved yet; the next tool call on it will ask them.`);
     else
-      extra.push(`The page navigated to ${done.url}${done.title ? ` ("${done.title}")` : ''}.`);
+      extra.push(`The page navigated to ${shownPage(done).url}${shownPage(done).title ? ` ("${shownPage(done).title}")` : ''}.`);
   }
   return extra;
 }
@@ -1266,11 +1266,13 @@ export const tools = {
     if (!tabs.length)
       return text('The Foxwright tab group is empty. Call tabs_context_mcp with createIfEmpty: true, or tabs_create_mcp, to get a tab.');
     // A tab on a site the user hasn't approved (e.g. a sign-in popup the page opened) shows only
-    // its site: the full address can carry tokens, and the title is whatever the page chose.
+    // its site: the full address can carry tokens, and the title is whatever the page chose. So does
+    // a page of a site in Reader view or view-source, and a window a page opened without an address.
     const lines = tabs.map((t) => {
       noteContainer(t);
       const o = originOf(t.url);
-      const what = o && !isAllowed(o, t.id) ? `${o} (site not approved yet: title and full address hidden)` : `${JSON.stringify(t.title || '')} ${t.url}`;
+      const p = shownPage(t);
+      const what = o && !isAllowed(o, t.id) ? `${o} (site not approved yet: title and full address hidden)` : `${JSON.stringify(p.title)} ${p.url}${!o && p.url !== (t.url || '') ? ' (not a web page Foxwright can use: title and full address hidden)' : ''}`;
       return `- tabId ${t.id}: ${what}${t.active ? ' (active in its window)' : ''}`;
     });
     return text(`Foxwright tab group (${tabs.length} tab${tabs.length > 1 ? 's' : ''}):\n${lines.join('\n')}\n\nOnly tabs in this group can be used. The user can share an existing tab by dragging it into the orange "Foxwright" group.`);
@@ -1349,7 +1351,7 @@ export const tools = {
     // No page load began and the tab still shows the old page: Firefox is most likely asking
     // "Leave page?" (the page set a beforeunload handler), which only the user can answer.
     if (notLeft(done))
-      throw new Error(`${prefix}Tab ${tab.id} did not leave ${tab.url}. The page is probably showing a "Leave page?" confirmation, which only the user can answer. Ask them to choose, then check the tab again.`);
+      throw new Error(`${prefix}Tab ${tab.id} did not leave ${shownPage(tab).url}. The page is probably showing a "Leave page?" confirmation, which only the user can answer. Ask them to choose, then check the tab again.`);
     const all = await groupTabs();
     const ctx = all.length > 1 ? `\nTabs in group: ${all.map(t => t.id).join(', ')}` : '';
     const o = originOf(done.url);
@@ -1366,7 +1368,8 @@ export const tools = {
       }
     }
     showActivity(tab.id);
-    return text(`${prefix}Navigated tab ${tab.id} to ${done.url}\nTitle: ${done.title || '(none)'}${done.status !== 'complete' ? '\n(The page is still loading.)' : ''}${ctx}`);
+    const page = shownPage(done);
+    return text(`${prefix}Navigated tab ${tab.id} to ${page.url}\nTitle: ${page.title || '(none)'}${done.status !== 'complete' ? '\n(The page is still loading.)' : ''}${ctx}`);
   },
 
   async read_page(args) {

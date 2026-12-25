@@ -279,18 +279,41 @@ export function originOf(url) {
   }
 }
 
+const BLANK_URLS = ['', 'about:blank', 'about:newtab', 'about:home'];
+
+/**
+ * What the agent may be told about the page a tab shows: { url, title }. The full address (it can
+ * carry tokens) and the title only on approved sites; else just the site. Reader view and
+ * view-source show a site's page under an address of their own, so only the kind of page is named,
+ * and a page can fill an about:blank window and give it a title.
+ */
+export function shownPage(tab) {
+  const url = tab.url || '';
+  const o = originOf(url);
+  if (o)
+    return isAllowed(o, tab.id) ? { url, title: tab.title || '' } : { url: o, title: '' };
+  if (BLANK_URLS.includes(url))
+    return { url, title: '' };
+  try {
+    const u = new URL(url);
+    return { url: u.protocol === 'about:' ? `about:${u.pathname}` : u.protocol, title: '' };
+  } catch {
+    return { url: 'this address', title: '' };
+  }
+}
+
 export function checkAccessible(tab) {
   const url = tab.url || '';
-  if (url === 'about:blank' || url === '' || url === 'about:newtab' || url === 'about:home')
+  if (BLANK_URLS.includes(url))
     return 'blank';
   let u;
   try {
     u = new URL(url);
   } catch {
-    throw new Error(`Cannot access ${url}.`);
+    throw new Error(`Cannot access ${shownPage(tab).url}.`);
   }
   if (u.protocol === 'about:' || u.protocol === 'moz-extension:' || u.protocol === 'view-source:' || u.protocol === 'chrome:' || u.protocol === 'resource:')
-    throw new Error(`Firefox does not let extensions read or control ${url}. Navigate to a regular web page.`);
+    throw new Error(`Firefox does not let extensions read or control ${shownPage(tab).url} pages. Navigate to a regular web page.`);
   if (RESTRICTED_HOSTS.includes(u.hostname))
     throw new Error(`Firefox blocks all extensions on ${u.hostname} for security, so Foxwright cannot access it.`);
   return 'ok';
@@ -441,7 +464,7 @@ export async function ensurePermission(tab, need = 'read') {
     return;
   const origin = originOf(tab.url);
   if (!origin)
-    throw new Error(`Cannot access ${tab.url}.`);
+    throw new Error(`Cannot access ${shownPage(tab).url}.`);
   await askForOrigin(origin, 'site', tab.title, need, tab.id);
 }
 
@@ -703,6 +726,11 @@ export async function ensureContent(tabId, frameId = 0) {
     if (r && r.ok)
       return;
   } catch { /* not injected yet */ }
+  // The page may have moved on since the caller checked its site (a wait follows it through a
+  // sign-in, say): nothing of Foxwright's goes into a page the person hasn't approved.
+  const o = await frameOriginOf(tabId, frameId).catch(() => null);
+  if (o && !isAllowed(o, tabId))
+    throw new Error(`Foxwright is not allowed to access ${o}: the user hasn't approved this site yet.${frameId === 0 ? ` Tab ${tabId} shows it now; the next tool call on the tab asks them.` : ''}`);
   // One frame at a time: embedded frames (ads, payment and login widgets) only get Foxwright's scripts
   // when a tool actually reaches into them, after their own site has been approved.
   const target = { tabId, frameIds: [frameId] };
@@ -721,7 +749,8 @@ export async function ensureContent(tabId, frameId = 0) {
         throw Object.assign(new Error(`Tab ${tabId} shows a JSON response in Firefox's built-in JSON viewer, which extensions can't read or screenshot. ${doc.method === 'GET' ? 'get_page_text can re-fetch it.' : `It was the answer to a ${doc.method} request, so it can't be re-fetched.`} To read JSON pages directly, the user can set devtools.jsonview.enabled = false in about:config.`), { jsonViewer: doc.method === 'GET' });
       if (/pdf/.test(ct))
         throw new Error(`Tab ${tabId} shows a PDF in Firefox's built-in PDF viewer, which extensions can't read or screenshot. Use get_page_text to read its text (it supports query and offset).`);
-      throw new Error(`Tab ${tabId} is showing a Firefox error or internal page${t.title ? ` ("${t.title}")` : ''} for ${t.url}, which extensions can't read. The site may be down or unreachable; check the URL or try navigating again.${inContainer(t) ? ' (If it is a PDF or JSON document: Foxwright can\'t tell in a Firefox container tab; ask the user to open it in a normal tab.)' : ''}`);
+      const p = shownPage(t);
+      throw new Error(`Tab ${tabId} is showing a Firefox error or internal page${p.title ? ` ("${p.title}")` : ''} for ${p.url}, which extensions can't read. The site may be down or unreachable; check the URL or try navigating again.${inContainer(t) ? ' (If it is a PDF or JSON document: Foxwright can\'t tell in a Firefox container tab; ask the user to open it in a normal tab.)' : ''}`);
     }
     throw e;
   }
