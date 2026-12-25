@@ -506,4 +506,21 @@ await test('after "Allow once", form_input chooses the option and Enter submits 
   expect(log.join() === 'submit', log.join());
 });
 
+await test('buttons that spend, commit or cannot be undone are asked about, harmless ones are not', async () => {
+  const page = await fakePage('<button type=button id=b data-box="0,0,80,20"></button>');
+  const asks = (label) => {
+    page.el('b').textContent = label;
+    return !!page.consequence.clickConsequence(page.el('b'), 'https://shop.test');
+  };
+  const yes = ['Send', 'Pay now', 'Sending…', 'Deleting…', 'Submitting', 'Orders', 'Publish', 'Transfer funds',
+    'Subscribe', '🔔 Subscribe now', 'Book now', 'Book a table', 'Book your stay', 'Reserve', 'Reserve now', 'Donate', 'Donate $5', 'Withdraw', 'Approve', 'Yes, approve', 'Accept offer', 'Accept the terms',
+    'Accept all terms', 'Agree to terms', 'Place bid', 'Place a bid', 'Bid $20', 'Refund', 'Refund $12.00', 'Issue refund', 'Cancel subscription', 'Yes, cancel my subscription', 'Cancel order', 'Close account',
+    'Deactivate your account', 'Empty Trash', 'Empty the recycle bin', 'Discard draft', 'Renew', 'Start free trial', 'Complete booking', 'Merge pull request', 'Add funds'];
+  const no = ['Reply', 'Comment', 'Share', 'Share menu', 'Cancel', 'Cancel editing', 'Close', 'Close menu', 'Book', 'Books', 'Book details', 'Book club', 'Bookmark', 'Booking details', 'Reserved', 'Reserved seats', 'Reservations',
+    'Approved', 'Status: Approved', 'Approvals', 'Pending approval', 'Subscriptions', 'Subscribers', 'Manage subscription', 'Refund policy', 'Refunds', 'Withdrawals', 'Donations', 'Bids', 'Current bid', 'Accept all cookies', 'Accept',
+    'Empty', 'Trash', 'Empty state', 'Filter', 'Filter by approved', 'Apply filters', 'Renewal date', 'Plan', 'Plans', 'Merge cells', 'Terms', 'Next', 'Search', 'Sort by price', 'Show details', 'Archive thread'];
+  const wrong = [...yes.filter(l => !asks(l)).map(l => `not asked: ${l}`), ...no.filter(asks).map(l => `asked: ${l}`)];
+  expect(!wrong.length, wrong.join('; '));
+});
+
 finish();

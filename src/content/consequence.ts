@@ -11,9 +11,25 @@ import { getAriaRole, getElementAccessibleNameText } from '../../vendor/playwrig
 /** `id` stands for the element this was found on (see judged() in index.ts). */
 export type Consequence = { role: string; name: string; reason: string; origin: string; id?: number };
 
-// Whole words, with simple English endings ("Sending", "Deleted", "Orders" also match: an
+// Whole words, with simple English endings ("Sending", "Deleting", "Orders" also match: an
 // opt-in confirmation errs on the side of asking).
-const WORDS = /(^|[^\p{L}\p{N}])(send|submit|post|publish|pay|buy|order|purchase|delete|remove|confirm|transfer|sign|checkout|check out)(s|es|ed|ing)?(?![\p{L}\p{N}])/iu;
+const WORDS = /(^|[^\p{L}\p{N}])(send|submit|post|publish|pay|buy|order|purchase|delete|remove|confirm|transfer|sign|checkout|check out|(submitt|purchas|delet|remov|transferr)(?=ing))(s|es|ed|ing)?(?![\p{L}\p{N}])/iu;
+// More that spends money, commits the person or can't be undone. These words also have harmless uses
+// ("Reserved", "Approved", "Refund policy", a "Book" page), so they count only as a command at the start...
+const COMMANDS = /^[^\p{L}\p{N}]*(yes[^\p{L}\p{N}]+)?(subscribe|reserve|donate|withdraw|approve|renew|discard|erase|refund(?! (policy|policies|status|terms|info|information|details|history))|book (now|it|this|these|your|my|a|an|online|appointment|tickets?|table|rooms?|flights?|hotel|stay)|bid (now|again|[^\p{L}]*\d))(?![\p{L}\p{N}])/iu;
+// ...or together with what they act on. Plain "Cancel", "Close", "Accept" (cookies) and "Empty" don't count.
+const PHRASES = new RegExp(`(?<![\\p{L}\\p{N}])(${[
+  '(cancel|end) (my |your |the |this )?(subscription|membership|plan|order|booking|reservation|appointment|trip|flight|payment|account|policy|contract)',
+  '(close|deactivate|terminate) (my |your |the |this )?account',
+  'empty (my |your |the )?(trash|bin|recycle bin|recycling bin|spam|junk)',
+  '(accept|agree to) (and |my |your |the |this |all )*(offer|quote|bid|proposal|terms|contract|agreement|conditions)',
+  'place (my |your |the |this |a )?(bid|bet)',
+  '(complete|finish|finalize|finalise|request) (my |your |the |this )?(booking|reservation|payment|donation)',
+  '(issue|give|request) (a |the |full |partial )*refund',
+  'start (my |your |the )?(free )?trial',
+  'merge (pull|merge) request', 'add funds', 'top up', 'cash out', 'factory reset',
+].join('|')})(?![\\p{L}\\p{N}])`, 'iu');
+const soundsConsequential = (s: string) => WORDS.test(s) || COMMANDS.test(s) || PHRASES.test(s);
 // A text box whose Enter key sends what was typed (chat, comments, prompts, search).
 const COMPOSER = /(^|[^\p{L}])(messages?|chat|reply|comment|send|post|tweet|prompt|ask|compose|search)(?![\p{L}])/iu;
 
@@ -112,15 +128,15 @@ export function clickConsequence(el: Element | null, origin: string): Consequenc
     return null;
   const name = nameOf(t);
   if (!t.matches(ACTIVATABLE))
-    return WORDS.test(name) ? { role: 'element', name, reason: LABEL_REASON, origin } : null;
+    return soundsConsequential(name) ? { role: 'element', name, reason: LABEL_REASON, origin } : null;
   const role = roleOf(t);
   if (submitsForm(t))
     return { role, name, reason: 'submits a form', origin };
-  if (WORDS.test(name))
+  if (soundsConsequential(name))
     return { role, name, reason: LABEL_REASON, origin };
   if (!name) {
     const hints = hintsOf(t);
-    if (WORDS.test(hints))
+    if (soundsConsequential(hints))
       return { role, name: `(no label; its id or address reads: ${hints.slice(0, 60)})`, reason: 'it has no readable label, and its id, class or address sounds like it sends, buys, deletes or confirms something', origin };
   }
   return null;
@@ -262,7 +278,7 @@ export function typeConsequence(text: string, focused: Element | null, origin: s
 /** Choosing `value` from a custom list (form_input on a combobox) presses an option named that. */
 export function optionConsequence(value: string, origin: string): Consequence | null {
   const name = clean(String(value ?? ''));
-  return WORDS.test(name) ? { role: 'option', name, reason: LABEL_REASON, origin } : null;
+  return soundsConsequential(name) ? { role: 'option', name, reason: LABEL_REASON, origin } : null;
 }
 
 /** What Enter or Space on the focused `el` presses: the option it highlights, if that is what counts, or `el`. */
