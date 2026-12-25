@@ -244,6 +244,23 @@ await test('a late command also waits for the cancelled one before it', async ()
   expect(order.join() === 'first,next' && page.shown('f') === 'next', `${order}; ${page.shown('f')}`);
 });
 
+// ---------- form_input ----------
+
+await test('form_input on a React switch reports the state it has after the click', async () => {
+  const page = await reactPage(`const [on, set] = useState(false); return h('button', { id: 's', role: 'switch', 'aria-checked': on, 'data-box': '0,0,40,20', onClick: () => set(!on) }, 'Wi-Fi');`);
+  const { result } = await page.send('formInput', { ref: 's', value: true });
+  expect(result.checked === true && !result.notes.length && page.el('s').getAttribute('aria-checked') === 'true', JSON.stringify(result));
+});
+
+await test('form_input leaves a checkbox alone when the page asks "Are you sure?" first', async () => {
+  const page = await fakePage('<input type=checkbox id=c data-box="0,0,20,20"><input type=checkbox id=ok data-box="0,20,20,20">'), log = [];
+  page.el('c').addEventListener('click', e => e.preventDefault());
+  page.on('c', 'click change', log);
+  const { result } = await page.send('formInput', { ref: 'c', value: true });
+  expect(!page.el('c').checked && result.checked === false && log.join() === 'c click' && /has not changed it/.test(result.notes.join()), `${log}; ${JSON.stringify(result)}`);
+  expect((await page.send('formInput', { ref: 'ok', value: true })).result.checked && page.el('ok').checked, 'an ordinary checkbox');
+});
+
 // ---------- keys and hovering ----------
 
 await test('Space presses a focused button and ticks a checkbox, once, and scrolls elsewhere', async () => {

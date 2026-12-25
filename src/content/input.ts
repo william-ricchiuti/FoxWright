@@ -1596,15 +1596,14 @@ export async function formInput(args: { ref: string; value: string | boolean | n
       const r = el.getBoundingClientRect();
       const target = (el instanceof HTMLInputElement && (r.width === 0 || getComputedStyle(el).opacity === '0') && el.labels?.[0]) || el;
       const tr = target.getBoundingClientRect();
-      clickTarget(target, tr.left + tr.width / 2, tr.top + tr.height / 2);
+      await clickTarget(target, tr.left + tr.width / 2, tr.top + tr.height / 2);
+      await tick(); // React and the like show the new state a moment later
     }
-    if (current() !== want && el instanceof HTMLInputElement) {
-      // Last resort for inputs whose click handlers swallow the toggle.
-      el.checked = want;
-      el.dispatchEvent(new Event('input', { bubbles: true }));
-      el.dispatchEvent(new Event('change', { bubbles: true }));
-    }
-    return { target: describe(el), checked: current() };
+    // Never set by hand: a page that kept its old state did so on purpose, e.g. to ask "Are you sure?" first.
+    const notes = current() === want ? [] : [el instanceof HTMLInputElement && el.type === 'radio' && !want
+      ? 'A radio button is switched off by choosing another one of its group.'
+      : 'It was clicked, but the page has not changed it. The page may be asking something first or need a moment: check before clicking again.'];
+    return { target: describe(el), checked: current(), notes };
   }
 
   if (el instanceof HTMLInputElement && el.type === 'file')
