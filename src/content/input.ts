@@ -319,8 +319,13 @@ function openInNewTabIntent(el: Element, mods: Mods, button: number): string | n
   return newTab ? href : null;
 }
 
-/** Dispatch a full click sequence on `target` at (x, y). */
-export function clickTarget(target: Element, x: number, y: number, opts: ClickOpts = {}) {
+/** Is `el` a disabled form control, or inside one? Firefox swallows a person's click there, but lets
+ *  synthetic events through to the page's handlers. */
+export const isOff = (el: Element) => !!el.closest('button, input, select, textarea')?.matches(':disabled');
+
+/** Dispatch a full click sequence on `target` at (x, y). It runs in one go, except that the page gets
+ *  to react between the clicks of a double or triple click. */
+export async function clickTarget(target: Element, x: number, y: number, opts: ClickOpts = {}) {
   const mods = opts.mods || NO_MODS;
   const button = opts.button === 'right' ? 2 : opts.button === 'middle' ? 1 : 0;
   const buttonsMask = button === 2 ? 2 : button === 1 ? 4 : 1;
@@ -334,6 +339,22 @@ export function clickTarget(target: Element, x: number, y: number, opts: ClickOp
   gesture(true);
   try {
   for (let i = 1; i <= count; i++) {
+    if (i > 1) {
+      const was = describe(target);
+      await tick();
+      // The page may have drawn the element anew. The next click goes to the same control or to
+      // nothing: what took its place may do something else.
+      const now = target.isConnected ? target : elementAt(x, y);
+      if (!now || describe(now) !== was && now !== target) {
+        notes.push(`${was} was gone after click ${i - 1}, so it was not clicked again.`);
+        break;
+      }
+      target = now;
+    }
+    if (isOff(target)) {
+      notes.push(i > 1 ? `${describe(target)} became disabled after click ${i - 1}, so it was not clicked again.` : `${describe(target)} is disabled, so nothing was pressed.`);
+      break;
+    }
     const downOk = fire(target, new PointerEvent('pointerdown', mouseInit(x, y, mods, button, buttonsMask, i) as any));
     let mdOk = true;
     if (downOk)
@@ -366,6 +387,10 @@ export function clickTarget(target: Element, x: number, y: number, opts: ClickOp
     }
     if (mdOk && button === 0 && i >= 2)
       selectAtPoint(target, x, y, i === 2 ? 'word' : 'block'); // default action of double/triple click
+    if (isOff(target)) {
+      notes.push(`${describe(target)} became disabled as it was pressed, so it was not clicked.`);
+      break;
+    }
     fire(pointerTarget(target), new PointerEvent('pointerup', mouseInit(x, y, mods, button, 0, i) as any));
     fire(pointerTarget(target), new MouseEvent('mouseup', mouseInit(x, y, mods, button, 0, i)));
 
@@ -392,7 +417,7 @@ export function clickTarget(target: Element, x: number, y: number, opts: ClickOp
         window.removeEventListener('click', guard);
       if (!clickOk && !openUrl)
         prevented = true;
-      if (i === 2)
+      if (i === 2 && !isOff(target))
         fire(target, new MouseEvent('dblclick', mouseInit(x, y, mods, 0, 0, 2)));
     } else if (button === 1) {
       fire(target, new MouseEvent('auxclick', mouseInit(x, y, mods, 1, 0, i)));
@@ -467,8 +492,10 @@ export async function click(args: { x?: number; y?: number; ref?: string; button
   }
   if (!target)
     throw new Error(`There is no element at (${Math.round(x)}, ${Math.round(y)}).`);
+  if (isOff(target))
+    throw new Error(`${describe(target)} is disabled, so clicking it does nothing. Something else on the page may have to be filled in or finish first.`);
   const base = uiBaseline(target);
-  const res = clickTarget(target, x, y, { button: args.button, clickCount: args.clickCount, mods });
+  const res = await clickTarget(target, x, y, { button: args.button, clickCount: args.clickCount, mods });
   res.notes.unshift(...notes);
   // A click that loads another page needs no report on popups; for the rest, say what opened.
   if (res.mayNavigate !== 'likely' && !res.openUrl) {

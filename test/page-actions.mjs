@@ -1,10 +1,75 @@
 // What simulated input does to a page (src/content/input.ts), without a browser: dragging, keys,
 // hovering, form_input, and that Stop ends them. fake-page.mjs says what stands in for Firefox.
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import * as esbuild from 'esbuild';
 import { fakePage } from './fake-page.mjs';
 import { offlineRunner, expect, sleep } from './fake-firefox.mjs';
 
 const { test, finish } = offlineRunner('simulated input: what the page sees');
 const rejects = (p) => p.then(() => null, e => e.message);
+
+/** A page whose content is the React component `App` (a function body, with h and useState at hand). */
+let reactBundle;
+async function reactPage(app) {
+  reactBundle ||= esbuild.build({
+    stdin: { contents: `import * as R from 'react'; import { createRoot } from 'react-dom/client'; Object.assign(window, { R, createRoot });`, resolveDir: path.dirname(fileURLToPath(import.meta.url)) },
+    bundle: true, write: false, format: 'iife', logLevel: 'error', define: { 'process.env.NODE_ENV': '"production"' },
+  }).then(r => r.outputFiles[0].text);
+  const page = await fakePage('<div id=root></div>');
+  page.w.eval(await reactBundle);
+  page.w.eval(`(() => { const h = R.createElement, { useState } = R; function App() { ${app} } createRoot(document.getElementById('root')).render(h(App)); })()`);
+  await sleep(50);
+  return page;
+}
+
+// ---------- clicking ----------
+
+await test('a disabled button is not pressed, and the agent is told', async () => {
+  const page = await fakePage('<button id=b disabled data-box="0,0,80,20">Place order <b id=in data-box="0,0,40,20">now</b></button><fieldset disabled><input id=c type=checkbox data-box="0,20,20,20"></fieldset><button id=on data-box="0,40,80,20">On</button>'), log = [];
+  for (const id of ['b', 'c', 'on'])
+    page.on(id, 'pointerdown click', log);
+  for (const at of [{ ref: 'b' }, { x: 5, y: 5 }, { ref: 'c' }, { ref: 'b', guard: true }]) {
+    const r = await page.send('click', at);
+    expect(!r.ok && /is disabled/.test(r.error), JSON.stringify(r));
+  }
+  expect((await page.send('click', { ref: 'on' })).ok && log.join() === 'on pointerdown,on click', log.join());
+});
+
+await test('a double click on a button that the first click disables orders once', async () => {
+  const page = await fakePage('<button id=b data-box="0,0,80,20">Pay</button>'), log = [];
+  page.on('b', 'click dblclick', log);
+  page.el('b').addEventListener('click', () => { page.el('b').disabled = true; });
+  const r = await page.send('click', { ref: 'b', clickCount: 2 });
+  expect(log.join() === 'b click' && /became disabled after click 1/.test(r.result.notes.join()), `${log}; ${JSON.stringify(r)}`);
+});
+
+await test('a double click lets the page react between the clicks (React)', async () => {
+  const pay = await reactPage(`const [busy, set] = useState(false); return h('button', { id: 'b', disabled: busy, 'data-box': '0,0,80,20', onClick: () => { window.orders = (window.orders || 0) + 1; set(true); } }, 'Pay');`);
+  await pay.send('click', { ref: 'b', clickCount: 2 });
+  expect(pay.w.orders === 1, `${pay.w.orders} orders`);
+  const plus = await reactPage(`const [n, set] = useState(0); return h('button', { id: 'b', 'data-box': '0,0,80,20', onClick: () => set(n + 1) }, String(n));`);
+  await plus.send('click', { ref: 'b', clickCount: 2 });
+  await sleep(20);
+  expect(plus.el('b').textContent === '2', plus.el('b').textContent);
+});
+
+await test('a double click does not press what took the place of the first button', async () => {
+  const page = await fakePage('<div id=box><button id=next data-box="0,0,80,20">Next</button></div>'), log = [];
+  page.el('next').addEventListener('click', () => {
+    page.el('box').innerHTML = '<button id=del data-box="0,0,80,20">Delete</button>';
+    page.on('del', 'click', log);
+  });
+  const r = await page.send('click', { ref: 'next', clickCount: 2 });
+  expect(!log.length && /was gone after click 1/.test(r.result.notes.join()), `${log}; ${JSON.stringify(r)}`);
+});
+
+await test('a double click still sends two clicks and a dblclick', async () => {
+  const page = await fakePage('<div id=d data-box="0,0,80,20">x</div>'), log = [];
+  page.on('d', 'click dblclick', log);
+  await page.send('click', { ref: 'd', clickCount: 2 });
+  expect(log.join() === 'd click,d click,d dblclick', log.join());
+});
 
 // ---------- Stop ----------
 

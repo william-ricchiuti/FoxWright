@@ -151,6 +151,8 @@ function guardClick(a: any): any {
     if (isFrameEl(el))
       return null; // forwarded into the frame, which checks its own element
   }
+  if (el && input.isOff(el))
+    return null; // nothing to ask about: the click itself says that it's disabled
   const c = clickConsequence(el, hereOrigin());
   return c && !sameConsequence(c, a.approved) ? { needsConfirm: c } : null;
 }
