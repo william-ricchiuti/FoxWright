@@ -715,8 +715,9 @@ async function pageZoom(tabId) {
  * Capture the tab with unapproved frames and secret fields greyed out. `plan(viewport)` says what to
  * capture: { opts, scale, w, h, toImage }, with w x h the size the image must have and toImage the
  * step from CSS px in the viewport to pixels in it. Both kinds are measured before and after the
- * capture; if they moved, or the zoom or window size changed meanwhile, the capture is taken once
- * more, and if that happens again there is no image.
+ * capture, frames once more while it runs (one that jumps away and back can still slip through
+ * between two looks); if they moved, or the zoom or window size changed meanwhile, the capture is
+ * taken once more, and if that happens again there is no image.
  */
 async function maskedCapture(tab, plan, mime, quality) {
   let why = '';
@@ -728,11 +729,11 @@ async function maskedCapture(tab, plan, mime, quality) {
     const zoomed = await pageZoom(tab.id);
     const hide = await unapprovedFrameRects(tab);
     const before = await secretFieldRects(tab, hide.hiddenIds);
-    const raw = await capture(tab, { ...p.opts, scale: p.scale / zoomed });
+    const [raw, hideDuring] = await Promise.all([capture(tab, { ...p.opts, scale: p.scale / zoomed }), hide.hiddenIds.size ? unapprovedFrameRects(tab) : hide]);
     const after = await secretFieldRects(tab, hide.hiddenIds);
     const hideAfter = await unapprovedFrameRects(tab); // late layout, a sticky or sliding ad
     const vp2 = await viewportOf(tab);
-    if (!heldStill(p, hide.rects, hideAfter.rects)) {
+    if (!heldStill(p, hide.rects, hideAfter.rects) || !heldStill(p, hide.rects, hideDuring.rects)) {
       why = 'embedded frames from sites the user hasn\'t approved kept moving, so Foxwright couldn\'t be sure to hide them';
       continue;
     }
@@ -744,7 +745,7 @@ async function maskedCapture(tab, plan, mime, quality) {
       why = 'the page zoom or window size kept changing';
       continue;
     }
-    const dataUrl = await maskImage(raw, p, [...hide.rects, ...hideAfter.rects, ...before, ...after].map(p.toImage), mime, quality);
+    const dataUrl = await maskImage(raw, p, [...hide.rects, ...hideDuring.rects, ...hideAfter.rects, ...before, ...after].map(p.toImage), mime, quality);
     if (dataUrl)
       return { dataUrl, hide, secrets: before.length, plan: p };
     why = 'Firefox returned an image of another shape than the page, so Foxwright couldn\'t tell where things are in it';
