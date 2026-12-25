@@ -7,7 +7,7 @@ import { groupTabs, isAllowed, originOf, injectPageHooks, noteAgentActivity, for
 import { handlePromptMessage, denyAllPrompts, abandonPrompts } from './prompt.js';
 import { startNetLog } from './netlog.js';
 import { startUpdateGuard } from './update.js';
-import { loadLog, flushLog, logEvent, describeForLog, summaryForLog, resultOfError, logOrigin, readLog, clearLog, setLogEnabled, logEnabled } from './actionlog.js';
+import { loadLog, flushLog, logEvent, describeForLog, resultOfError, logOrigin, readLog, clearLog, setLogEnabled, logEnabled } from './actionlog.js';
 
 const NOT_RUN_MSG = 'Cancelled: the AI client stopped waiting for this call before Foxwright ran it. Nothing was done.';
 const PUBLIC_TOOLS = new Set(['tabs_context_mcp', 'tabs_create_mcp', 'tabs_close_mcp', 'navigate', 'read_page', 'find', 'form_input', 'get_page_text', 'computer', 'javascript_tool', 'read_console_messages', 'read_network_requests', 'handle_dialog', 'resize_window', 'file_upload']);
@@ -99,17 +99,19 @@ function siteForLog(tool, args = {}) {
     return Promise.resolve(logOrigin(args.url) || logOrigin('https://' + args.url));
   if (typeof args.tabId !== 'number')
     return Promise.resolve(null);
-  return browser.tabs.get(args.tabId).then(t => logOrigin(t.url || ''), () => null);
+  // Only for tabs the agent may use: a call that names one of the person's own or private tabs is
+  // refused, and must not leave that tab's site in the log. (The tab's own group number counts: the
+  // list of tabs is empty right after the event page restarts. No number: Firefox without tab groups.)
+  const ours = t => !t.incognito && (state.groupId !== null ? t.groupId === state.groupId : state.groupTabIds.has(t.id));
+  return browser.tabs.get(args.tabId).then(t => (ours(t) ? logOrigin(t.url || '') : null), () => null);
 }
 
 function logAction(tool, args = {}, where, result) {
-  // The agent's words, minus anything the log must not keep (full addresses, typed text, file names).
-  const own = summaryForLog(tool, args);
-  const text = own || describeForLog(tool, args);
+  const text = describeForLog(tool, args); // never the agent's own words: see actionlog.js
   if (!text)
     return;
   Promise.resolve(where).then((origin) => {
-    logEvent({ kind: 'action', origin: origin || undefined, tabId: args.tabId, text, own: !!own, result });
+    logEvent({ kind: 'action', origin: origin || undefined, tabId: args.tabId, text, result });
   }, () => {});
 }
 

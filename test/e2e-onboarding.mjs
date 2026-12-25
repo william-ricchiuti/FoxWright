@@ -228,7 +228,11 @@ await test('agent actions are logged with site origin, tab and outcome, never ty
   expect(typed.o === ALLOWED && typed.tab === tabId && typed.r === 'allowed', JSON.stringify(typed));
   find(x => x.x === 'Opened ' + ALLOWED && x.r === 'allowed', 'the allowed navigation');
   find(x => x.x === 'Pressed 2 keys', 'a key sequence that spells text (counted, not stored)');
-  find(x => x.x === 'Clicks the counter button' && x.own && x.o === ALLOWED, "the agent's own summary");
+  // The agent's own words are free text, which can quote the page: in the popup only, never in the log.
+  find(x => x.x === 'Left click on ' + btn && x.o === ALLOWED, 'the click with a summary');
+  expect(!JSON.stringify(e).includes('Clicks the counter button'), "the agent's own summary is in the log");
+  const recent = await d.evalIn(popup, `browser.runtime.sendMessage({ kind: 'status' }).then(s => JSON.stringify(s.recentActions))`);
+  expect(recent.includes('Clicks the counter button'), "the popup lost the agent's own summary: " + recent);
   find(x => x.x === 'Opened ' + DENIED && x.r === 'denied' && x.o === DENIED, 'the denied navigation');
   find(x => x.r === 'paused' && x.x === 'Read the page', 'the call refused while paused');
   expect(e[0].t >= e[e.length - 1].t, 'entries should be newest first');
@@ -300,7 +304,7 @@ await test('Activity page lists entries, filters by site, and exports JSON witho
   })`);
   const j = JSON.parse(exported);
   expect(j.app === 'Foxwright' && j.site === DENIED && j.entries.length === sites.length, 'export: ' + exported.slice(0, 300));
-  expect(j.entries.every(x => x.site === DENIED && x.time && x.result && 'agentWords' in x), 'export entries: ' + exported.slice(0, 300));
+  expect(j.entries.every(x => x.site === DENIED && x.time && x.result && !('agentWords' in x)), 'export entries: ' + exported.slice(0, 300));
   for (const s of SECRETS)
     expect(!exported.includes(s), `export contains "${s}"`);
 });

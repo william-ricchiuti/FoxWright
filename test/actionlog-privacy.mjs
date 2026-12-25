@@ -3,16 +3,15 @@
 // as title or button name, the stored log holds no typed text, form values, full addresses, file
 // names or paths. Also: every permission answer is recorded with its kind, duration and level.
 //   node test/actionlog-privacy.mjs
-const stored = {};
-globalThis.browser = {
-  storage: {
-    local: {
-      get: async (d) => ({ ...d, ...stored }),
-      set: async (o) => { Object.assign(stored, JSON.parse(JSON.stringify(o))); },
-      remove: async (k) => { delete stored[k]; },
-    },
-  },
-};
+import fs from 'node:fs';
+import vm from 'node:vm';
+import { fakeFirefox } from './fake-firefox.mjs';
+
+const OLD = { t: 1, k: 'action', o: 'https://shop.example', tab: 7, x: 'Opens the mail "Your biopsy result"', own: true, r: 'allowed' }; // stored by 0.9.1
+const ff = fakeFirefox({ local: { allowed: ['https://shop.example'], activityLog: [OLD, { ...OLD, t: 2, x: 'Read the page', own: false }] } });
+browser.storage.local.remove = async k => browser.storage.local.set({ [k]: [] });
+ff.addTab(7, 'https://shop.example/inbox');
+await ff.load();
 const log = await import('../src/background/actionlog.js');
 const { state } = await import('../src/background/state.js');
 
@@ -29,20 +28,42 @@ async function test(name, fn) {
 }
 const expect = (c, m) => { if (!c) throw new Error(m); };
 
-/** What index.js does for a tool call: the agent's summary if it survives, else Foxwright's description. */
+/** What index.js does for a tool call. */
 function logCall(tool, args, origin = 'https://shop.example') {
-  const own = log.summaryForLog(tool, args);
-  const text = own || log.describeForLog(tool, args);
+  const text = log.describeForLog(tool, args);
   if (text)
-    log.logEvent({ kind: 'action', origin, tabId: 7, text, own: !!own, result: 'allowed' });
+    log.logEvent({ kind: 'action', origin, tabId: 7, text, result: 'allowed' });
 }
 const dump = async () => {
   await log.flushLog();
-  return JSON.stringify(stored.activityLog || []);
+  return JSON.stringify((await browser.storage.local.get({ activityLog: [] })).activityLog);
 };
 
 console.log('Foxwright activity log: privacy');
-await log.loadLog();
+
+await test('the agent\'s own descriptions are shown in the popup but never stored, also not those an older version stored', async () => {
+  ff.onContent = async (id, m) => ({ ok: true, result: { ping: { pong: true }, dialogs: [] }[m.cmd] ?? { focused: 'x', notes: [], target: 'x' } });
+  const said = ['Signs in with the password hunter2-long', 'Opens the mail Your biopsy result: positive in report.pdf'];
+  for (const action_summary of said) // neither repeats an argument of its own call
+    await ff.call('computer', { tabId: 7, action: 'left_click', ref: 'e3', action_summary });
+  await new Promise(r => setTimeout(r, 20));
+  const all = await dump();
+  expect(!/hunter2|biopsy|report\.pdf/i.test(all), all);
+  const e = JSON.parse(all);
+  expect(e.length === 4 && /no longer kept/.test(e[0].x) && e[1].x === 'Read the page' && e.slice(2).every(x => x.x === 'Left click on e3' && x.o === 'https://shop.example'), all);
+  const popup = await ff.events.message.fire({ kind: 'status' }, { id: 'foxwright-test', url: 'moz-extension://test/popup/popup.html' })[0];
+  expect(said.every(s => popup.recentActions.some(a => a.text === s && a.own)), 'the popup lost the agent\'s words: ' + JSON.stringify(popup.recentActions));
+});
+
+await test('a call that names a private tab, or one of the person\'s own tabs, doesn\'t put its site in the log', async () => {
+  ff.addTab(8, 'https://secret-clinic.test/me', { incognito: true });
+  ff.addTab(9, 'https://own-bank.test/me', { groupId: -1 });
+  for (const tabId of [8, 9])
+    expect((await ff.call('get_page_text', { tabId })).error, `tab ${tabId} was not refused`);
+  await new Promise(r => setTimeout(r, 20));
+  const all = await dump();
+  expect(!/clinic|own-bank/.test(all) && JSON.parse(all).filter(x => [8, 9].includes(x.tab) && x.r === 'failed').length === 2, all);
+});
 
 const SECRETS = ['hunter2secret', 'correct horse battery', '4111 1111 1111 1111', 'reset-token-9f8e7d', '/Users/alice/Documents/tax-2025.pdf', 'tax-2025.pdf', 'C:\\Users\\alice\\passwords.txt', 'alice', 'q=private+search', 'sessionid=abc123', 'Delete my account forever', 'Inbox (3) - alice@example.com'];
 
@@ -80,12 +101,7 @@ await test('a careless or hostile agent\'s arguments and summaries leave no secr
   expect(!/[?#]/.test(JSON.parse(all).map(e => e.o || '').join('')), 'an origin with a query or fragment was stored');
 });
 
-await test('harmless summaries are kept, with addresses cut down to the site', async () => {
-  expect(log.summaryForLog('computer', { action: 'left_click', action_summary: 'Opens the Filters menu' }) === 'Opens the Filters menu', 'plain summary changed');
-  expect(log.summaryForLog('computer', { action: 'left_click', action_summary: 'Sends the reply to pat@example.com' }) === 'Sends the reply to pat@example.com', 'summary with an e-mail address changed');
-  const s = log.summaryForLog('computer', { action: 'left_click', action_summary: 'Opens https://shop.example/cart/items?id=5 in a tab' });
-  expect(s === 'Opens https://shop.example in a tab', s);
-  expect(log.summaryForLog('computer', { action: 'left_click', action_summary: 'Chooses either/or and 3/4 of them' }) === 'Chooses either/or and 3/4 of them', 'slashes in ordinary words were taken for a path');
+await test('Foxwright\'s own descriptions name keys and targets, not text', async () => {
   expect(log.describeForLog('computer', { action: 'key', text: 'ctrl+a Delete' }) === 'Pressed ctrl+a Delete', log.describeForLog('computer', { action: 'key', text: 'ctrl+a Delete' }));
   expect(log.describeForLog('computer', { action: 'key', text: 'Tab Tab Enter' }) === 'Pressed Tab Tab Enter', 'key names');
   expect(log.describeForLog('computer', { action: 'left_click', ref: 'f2e14' }) === 'Left click on f2e14', log.describeForLog('computer', { action: 'left_click', ref: 'f2e14' }));
@@ -106,6 +122,7 @@ await test('every permission answer is recorded: kind, how long, and read-only o
     [{ type: 'action', origin: o, element: { name: 'Pay' } }, 'once', 'full'],
     [{ type: 'action', origin: o, element: { name: 'Pay' } }, 'deny', 'full'],
     [{ type: 'action', origin: o, element: { name: 'Pay' } }, 'timeout', 'full'],
+    [{ type: 'action', navigation: true, origin: o, element: { role: 'page', name: '/Pay' } }, 'once', 'full'],
   ];
   for (const [req, answer, level] of answers)
     log.logQuestion(req, answer, level);
@@ -117,11 +134,28 @@ await test('every permission answer is recorded: kind, how long, and read-only o
   expect(at(3) === 'frame/once/read', `frame read-only: ${at(3)}`);
   expect(at(4) === 'upgrade/asked/-' && at(5) === 'upgrade/hour/full' && at(6) === 'upgrade/denied/-', `upgrade: ${at(4)} ${at(5)} ${at(6)}`);
   expect(at(7) === 'confirm/asked/-' && at(8) === 'confirm/once/-' && at(9) === 'confirm/denied/-' && at(10) === 'confirm/timeout/-', `confirmations: ${at(7)} ${at(8)} ${at(9)} ${at(10)}`);
+  expect(at(11) === 'open/once/-' && e[11].x === 'Open a page', `opening a page on a read-only site: ${JSON.stringify(e[11])}`);
   expect(e.every(x => x.o === o) && !JSON.stringify(e).includes('Pay'), 'origin missing, or the element name was stored');
   state.paused = true;
   log.logQuestion({ type: 'site', origin: o }, 'deny');
   state.paused = false;
   expect(log.readLog().entries[0].r === 'paused', 'a denial caused by Stop should be logged as paused');
+});
+
+await test('the Activity page calls a one-time answer what it was, not an approval for the session', async () => {
+  // The page's own script, with just enough of a page around it to load.
+  const el = () => ({ value: '', dataset: {}, addEventListener() {}, append() {} });
+  const page = vm.createContext({ document: { getElementById: el, createElement: el }, browser: { runtime: { sendMessage: async () => ({ enabled: true, entries: [] }) } }, setInterval() {}, setTimeout() {} });
+  vm.runInContext(fs.readFileSync(new URL('../extension/log/log.js', import.meta.url), 'utf8'), page);
+  const says = e => vm.runInContext(`((e) => describe(e) + ' | ' + resultLabel(e))(${JSON.stringify(e)})`, page);
+  for (const [e, want] of [
+    [{ k: 'confirm', r: 'once', x: 'Confirm' }, 'Send, buy or delete: Confirm | Allowed once'],
+    [{ k: 'open', r: 'once', x: 'Open a page' }, 'Read-only site: Open a page | Allowed once'],
+    [{ k: 'pair', r: 'once', x: '' }, 'Use this Firefox | Connected'],
+    [{ k: 'site', r: 'once', x: 'Read only' }, 'Site access: Read only | Allowed (session)'],
+    [{ k: 'upload', r: 'denied', x: '1 file' }, 'File upload: 1 file | Refused'],
+  ])
+    expect(says(e) === want, `"${says(e)}" instead of "${want}"`);
 });
 
 console.log(failed ? `\n${failed} failed, ${passed} passed` : `\n${passed}/${passed} passed`);
