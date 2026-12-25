@@ -258,6 +258,37 @@ await test('Space presses the button when the key is let go: not if the page too
   expect(log.join() === 'open click', log.join());
 });
 
+/** A form that logs its submits, with focus in field `a`. */
+async function formPage(html) {
+  const page = await fakePage(`<form id=f>${html}</form><button id=far form=g>Send</button><form id=g><input id=ga data-box="0,90,80,20"><input id=gb></form>`), log = [];
+  for (const f of ['f', 'g'])
+    page.el(f).addEventListener('submit', (e) => { e.preventDefault(); log.push(`${f} submit`); });
+  page.focus('a');
+  return { page, log, enter: async () => (await page.send('key', { text: 'Enter' })).result.notes.join() };
+}
+
+await test('Enter submits a form without a submit button only if it has one text field, like Firefox', async () => {
+  const two = await formPage('<input id=a><input id=b type=email><button type=button>Save</button>');
+  const note = await two.enter();
+  expect(!two.log.length && /does not submit this form/.test(note), `${two.log}; ${note}`);
+  const one = await formPage('<input id=a><input type=checkbox><select></select>');
+  await one.enter();
+  expect(one.log.join() === 'f submit', one.log.join());
+  one.page.focus('ga'); // its button is elsewhere on the page
+  await one.enter();
+  expect(one.log.join() === 'f submit,g submit', one.log.join());
+});
+
+await test('Enter in a form leaves focus in the field, so the next text goes there too', async () => {
+  const { page, log, enter } = await formPage('<input id=a><button id=b>Add</button>');
+  page.on('b', 'pointerdown mousedown click', log);
+  page.on('a', 'blur', log);
+  await page.send('type', { text: 'milk' });
+  await enter();
+  await page.send('type', { text: ', eggs' });
+  expect(log.join() === 'b click,f submit' && page.shown('a') === 'milk, eggs', `${log}; ${page.shown('a')}`);
+});
+
 await test('Enter on a custom button without a key handler says why nothing happened', async () => {
   const page = await fakePage('<div id=d role=button tabindex=0 data-box="0,0,80,20">Go</div>');
   page.focus('d');

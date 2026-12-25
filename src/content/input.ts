@@ -723,14 +723,18 @@ function implicitSubmit(field: HTMLElement): string {
   const form = (field as HTMLInputElement).form;
   if (!form)
     return 'Enter pressed (no form to submit).';
-  const submitter = form.querySelector<HTMLElement>('button:not([type]), button[type=submit], input[type=submit], input[type=image]');
-  if (submitter && !(submitter as any).disabled) {
-    const r = submitter.getBoundingClientRect();
-    clickTarget(submitter, r.left + r.width / 2, r.top + r.height / 2);
+  // (form.elements also has a button outside the form that names it, but no input type=image)
+  const submitter = Array.from(form.elements).find(e => (e as any).type === 'submit') as HTMLElement | undefined || form.querySelector<HTMLElement>('input[type=image]');
+  if (submitter && !submitter.matches(':disabled')) {
+    submitter.click(); // Firefox sends only a click: focus stays in the field, for what is typed next
     return `Enter pressed; form submitted via ${describe(submitter)}.`;
   }
   if (submitter)
     return 'Enter pressed; the form\'s submit button is disabled, so nothing was submitted.';
+  // Firefox's rule (HTMLFormElement::ImplicitSubmissionIsDisabled): only with exactly one text field.
+  const lines = Array.from(form.elements).filter(e => e instanceof HTMLInputElement && ['text', 'search', 'email', 'url', 'tel', 'password', 'number', 'month', 'week'].includes(e.type));
+  if (lines.length !== 1)
+    return 'Enter pressed. It does not submit this form, which has no submit button. If nothing happened, look for the button that saves or sends it.';
   try {
     form.requestSubmit();
     return 'Enter pressed; form submitted.';
