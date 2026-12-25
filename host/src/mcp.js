@@ -84,7 +84,9 @@ async function extensionVersion() {
     return null;
   }
 }
-helper.onConnect = async () => {
+let checked = Promise.resolve(); // settles once it is known which browser the current connection leads to
+helper.onConnect = () => { checked = checkBrowser(); };
+async function checkBrowser() {
   // A new connection may lead to another browser: never reuse BiDi contexts found for the old one.
   bidi.contexts.clear();
   try {
@@ -106,7 +108,7 @@ helper.onConnect = async () => {
     }
     knownBrowser = { browserId: b.browserId, name: b.name };
   } catch { /* status is best-effort */ }
-};
+}
 bidi.onChange = (ok) => helper.notifyBidi(ok);
 
 // ---------- javascript_tool only when the connected extension can run it ----------
@@ -222,6 +224,9 @@ async function call(tool, args, timeoutMs) {
     const r = r0 && Array.isArray(r0.content) ? r0 : { content: [{ type: 'text', text: typeof r0 === 'string' ? r0 : JSON.stringify(r0) }] };
     if (fit.note)
       r.content.unshift({ type: 'text', text: fit.note });
+    // The first answer over a new connection can come before that check has: it must not reach the
+    // agent without the note that it is from another browser.
+    await Promise.race([checked, new Promise((ok) => { setTimeout(ok, 1000).unref(); })]);
     if (browserNote) {
       r.content.unshift({ type: 'text', text: browserNote });
       browserNote = '';

@@ -86,8 +86,7 @@ export class HelperClient {
         this.chan = chan;
         this.generation++;
         this.connecting = null;
-        if (this.onConnect)
-          setTimeout(() => this.onConnect(), 0);
+        this.onConnect?.(); // at once: the calls that waited for this connection may be answered very soon
         // A new helper (extension reload, Firefox restart) doesn't know this client's trusted-input state yet.
         if (this.bidiState !== null)
           this.write({ type: 'bidi', available: this.bidiState });

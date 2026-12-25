@@ -10,6 +10,8 @@ import net from 'node:net';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'fw-select-'));
@@ -31,8 +33,8 @@ async function test(name, fn) {
 }
 const expect = (c, m) => { if (!c) throw new Error(m); };
 
-/** A helper on `sock` that answers every request with its name. hold: it keeps quiet until release() is called. */
-async function fakeHelper(sock, name, { hold = false } = {}) {
+/** A helper on `sock` that answers every request with its name, or as `answer` says. hold: it keeps quiet until release() is called. */
+async function fakeHelper(sock, name, { hold = false, answer } = {}) {
   let release = () => {}, reached = () => {};
   const released = hold ? new Promise(r => { release = r; }) : Promise.resolve();
   const connected = new Promise(r => { reached = r; });
@@ -59,7 +61,10 @@ async function fakeHelper(sock, name, { hold = false } = {}) {
         }
         const msg = chan.open(line);
         requests.push(msg);
-        s.write(chan.seal({ type: 'response', id: msg.id, result: name }) + '\n');
+        if (answer)
+          answer(msg, m => s.write(chan.seal({ id: msg.id, ...m }) + '\n'));
+        else
+          s.write(chan.seal({ type: 'response', id: msg.id, result: name }) + '\n');
       }
     });
     s.write(JSON.stringify({ type: 'auth-challenge', v: auth.AUTH_VERSION, ns: ns.toString('base64') }) + '\n');
@@ -136,6 +141,33 @@ await test('an entry left by a crashed helper, its pid now another program\'s, d
     expect(r === 'Work', r);
   } finally {
     other.kill();
+  }
+});
+
+await test('the first answer from another Firefox says so, also when it comes before the helper has said which one it is', async () => {
+  // As a helper answers an MCP server; its status, which names the browser, takes 200 ms.
+  const firefox = (id, name) => fakeHelper(socketPath(), name, { answer: (msg, send) => {
+    if (msg.type === 'status')
+      setTimeout(() => send({ type: 'status', extension: { version: '0.9.1', full: false }, helper: { version: '0.9.1' }, browser: { browserId: id, name, primary: true } }), 200);
+    else if (msg.type === 'request')
+      send({ type: 'response', result: { content: [{ type: 'text', text: `Tabs of ${name}` }] } });
+  } });
+  const client = new Client({ name: 'socket-select', version: '0' });
+  let ff = await firefox('aaaaaaaaaaaa', 'Personal');
+  try {
+    await client.connect(new StdioClientTransport({ command: process.execPath, args: [path.join(root, 'host/dist/foxwright.mjs'), 'mcp'], env: { ...process.env, FOXWRIGHT_TRUSTED: '0' }, stderr: 'ignore' }));
+    const ask = async () => (await client.callTool({ name: 'tabs_context_mcp', arguments: {} })).content.map(c => c.text).join('\n');
+    const first = await ask();
+    expect(/Tabs of Personal/.test(first) && !/now connected to/.test(first), first);
+    await ff.close();
+    expect(/not running/.test(await ask()), 'the first Firefox is still answering');
+    ff = await firefox(WORK, 'Work');
+    const moved = await ask();
+    expect(/\("Personal"\) closed; now connected to "Work"/.test(moved) && /Tabs of Work/.test(moved), moved);
+    expect(!/now connected to/.test(await ask()), 'said twice');
+  } finally {
+    await client.close();
+    await ff.close();
   }
 });
 
