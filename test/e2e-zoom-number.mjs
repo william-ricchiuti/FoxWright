@@ -60,7 +60,9 @@ for (const zoom of [1, 0.5, 0.8, 1.1, 1.5, 2]) {
     const seen = await look(shot.images[0]);
     expect(seen.ordinary.n > 300, `the ordinary field isn't visible, so the check proves nothing: ${JSON.stringify(seen)}`);
     expect(seen.password.n <= 40, `${seen.password.n} pixels of the shown password are visible: ${JSON.stringify(seen)}`);
-    if (seen.button.n > 40) { // at high zoom a small window may not reach it
+    const shown = seen.button.n > 40; // at high zoom a small window may not reach it
+    expect(shown || zoom > 1.1, `the button isn't visible, so the click check proves nothing: ${JSON.stringify(seen)}`);
+    if (shown) {
       await d.evalIn(await pageCtx(), 'window.hits = 0');
       await h.call('computer', { tabId, action: 'left_click', coordinate: seen.button.at });
       expect(await d.evalIn(await pageCtx(), 'window.hits') === 1, `a click at ${seen.button.at} missed the button it shows`);
