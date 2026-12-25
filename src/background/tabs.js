@@ -764,9 +764,15 @@ export async function ensureContent(tabId, frameId = 0, asked = undefined) {
 
 // Commands that go on step by step in the page: when Foxwright gives up waiting, they must stop too.
 const STEPWISE = new Set(['type', 'key', 'drag', 'formInput']);
+// Commands that act in one go: the page may have done them just before the limit, without an answer.
+const AT_ONCE = new Set(['click', 'upload']);
 
 /** Send a command to the page. One that takes too long is told to stop, and the error says it began. */
 function deliver(tabId, frameId, msg, ms) {
+  // The page script needs both to refuse a command that a busy page let wait past the limit.
+  msg = { ...msg, sentAt: Date.now(), timeoutMs: ms };
+  if (AT_ONCE.has(msg.cmd))
+    return sendWithin(tabId, frameId, msg, ms, () => new Error(`The page didn't answer within ${Math.round(ms / 1000)} s (${msg.cmd}), so Foxwright gave up waiting. The ${msg.cmd} may have been done: check the page (read_page or a screenshot) before you continue, and don't simply repeat it.`));
   if (!STEPWISE.has(msg.cmd))
     return sendWithin(tabId, frameId, msg, ms);
   return sendWithin(tabId, frameId, msg, ms, () => {

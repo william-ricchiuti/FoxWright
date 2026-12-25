@@ -272,4 +272,21 @@ await test('a click that lands on a one-time code or card number does not report
   expect(landed('otp') === '<input#otp>' && landed('key') === '<textarea#key>' && landed('nick') === '<input#nick> "Ada"', [landed('otp'), landed('key'), landed('nick')].join(' '));
 });
 
+await test('a click that gets no answer within the limit: the error says that it may have been done', async () => {
+  const real = globalThis.setTimeout;
+  globalThis.setTimeout = (f, ms, ...a) => real(f, ms === 30000 ? 200 : ms, ...a);
+  let click;
+  ff.onContent = (id, m) => {
+    if (m.cmd !== 'click')
+      return pageAnswers(id, m);
+    click = m;
+    return new Promise(() => {}); // the page is busy
+  };
+  const r = await ff.call('computer', { tabId: 1, action: 'left_click', coordinate: [10, 10] });
+  globalThis.setTimeout = real;
+  ff.onContent = pageAnswers;
+  expect(/may have been done/.test(r.error) && /don't simply repeat/.test(r.error), r.error || r.text);
+  expect(click.timeoutMs === 30000 && Math.abs(Date.now() - click.sentAt) < 5000, 'the page script cannot tell that the click is late');
+});
+
 finish();

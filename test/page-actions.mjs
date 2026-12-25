@@ -83,6 +83,32 @@ await test('Stop while a command waits for the cancelled one before it: that com
   expect((await page.send('formInput', { ref: 'f', value: 'later' })).ok && page.shown('f') === 'later', 'the next command did not run');
 });
 
+await test('a click or a value that a busy page let wait: Stop right behind it comes first, and past the limit it is not done', async () => {
+  const page = await fakePage('<button id=b data-box="0,0,80,20">Send</button><input id=f data-box="0,40,80,20">'), log = [];
+  page.on('b', 'click', log);
+  const late = (ms, limit = 30000) => ({ sentAt: Date.now() - ms, timeoutMs: limit });
+  for (const [cmd, args] of [['click', { ref: 'b' }], ['formInput', { ref: 'f', value: 'x' }]]) {
+    const held = page.send(cmd, args, late(600)); // the page is free again: both are handed over at once
+    page.send('cancel');
+    const r = await held;
+    expect(!r.ok && /Stopped/.test(r.error), `${cmd}: ${JSON.stringify(r)}`);
+    const tooLate = await page.send(cmd, args, late(31000));
+    expect(!tooLate.ok && /too long/.test(tooLate.error), `${cmd}: ${JSON.stringify(tooLate)}`);
+  }
+  expect(!log.length && page.shown('f') === '', `${log}; ${page.shown('f')}`);
+  expect((await page.send('click', { ref: 'b' }, late(600))).ok && log.join() === 'b click', 'a late click that nobody stopped was lost');
+});
+
+await test('a late command also waits for the cancelled one before it', async () => {
+  const page = await fakePage(COMBO + '<input id=f data-box="0,40,200,20">'), order = [];
+  const first = page.send('formInput', { ref: 'c', value: 'x' }).then(() => order.push('first')); // looks for the option every 100 ms
+  await sleep(120);
+  page.send('cancel');
+  const next = page.send('formInput', { ref: 'f', value: 'next' }, { sentAt: Date.now() - 600, timeoutMs: 30000 }).then(() => order.push('next'));
+  await Promise.all([first, next]);
+  expect(order.join() === 'first,next' && page.shown('f') === 'next', `${order}; ${page.shown('f')}`);
+});
+
 // ---------- keys and hovering ----------
 
 await test('Space presses a focused button and ticks a checkbox, once, and scrolls elsewhere', async () => {

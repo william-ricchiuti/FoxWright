@@ -310,9 +310,12 @@ if (!g.__foxwrightContent) {
     if (agentWork)
       hooks().agentUntil = Date.now() + AGENT_WINDOW_MS;
     const seen = stops;
+    const waited = () => (typeof msg.sentAt === 'number' ? Date.now() - msg.sentAt : 0);
     const run = async () => {
       if (stops !== seen) // Stop came while this command waited for the one before it
         return { ok: false, error: 'Stopped: the user paused Foxwright.' };
+      if (waited() > msg.timeoutMs) // the background has said that this command didn't get an answer
+        return { ok: false, error: 'The page was busy for too long, so Foxwright did not do this any more.' };
       input.setCancelled(false);
       try {
         return { ok: true, result: await h(msg.args || {}) };
@@ -325,7 +328,13 @@ if (!g.__foxwrightContent) {
     };
     // A cancelled command that is still winding down ends first: clearing its mark now would let it
     // carry on typing beside this one.
-    const p = running && input.isCancelled() ? Promise.race([running, new Promise(r => setTimeout(r, 3000))]).then(run) : run();
+    const before: Promise<unknown>[] = [];
+    if (running && input.isCancelled())
+      before.push(Promise.race([running, new Promise(r => setTimeout(r, 3000))]));
+    // The page's own script held this command up: a Stop may be next in line behind it, so let that in first.
+    if (waited() > 100)
+      before.push(input.tick().catch(() => {}));
+    const p = before.length ? Promise.all(before).then(run) : run();
     const mine: Promise<unknown> = Promise.all([running, p]).then(() => {
       if (running === mine)
         running = null;
