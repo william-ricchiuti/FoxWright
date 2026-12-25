@@ -8,7 +8,7 @@ import WebSocket from 'ws';
 import crypto from 'node:crypto';
 
 const KEY = {
-  Backspace: '', Tab: '', Enter: '', Shift: '', Control: '', Alt: '', Pause: '',
+  Backspace: '', Tab: '', Enter: '', Shift: '', Control: '', Alt: '', Pause: '',
   Escape: '', ' ': ' ', PageUp: '', PageDown: '', End: '', Home: '',
   ArrowLeft: '', ArrowUp: '', ArrowRight: '', ArrowDown: '', Insert: '', Delete: '', Meta: '',
 };
@@ -17,7 +17,7 @@ for (let i = 1; i <= 12; i++) KEY['F' + i] = String.fromCharCode(0xE031 + i - 1)
 const ALIASES = {
   enter: 'Enter', return: 'Enter', tab: 'Tab', escape: 'Escape', esc: 'Escape', backspace: 'Backspace', delete: 'Delete', del: 'Delete',
   up: 'ArrowUp', down: 'ArrowDown', left: 'ArrowLeft', right: 'ArrowRight', arrowup: 'ArrowUp', arrowdown: 'ArrowDown', arrowleft: 'ArrowLeft', arrowright: 'ArrowRight',
-  home: 'Home', end: 'End', pageup: 'PageUp', pagedown: 'PageDown', page_up: 'PageUp', page_down: 'PageDown', space: ' ', spacebar: ' ', insert: 'Insert',
+  home: 'Home', end: 'End', pageup: 'PageUp', pagedown: 'PageDown', page_up: 'PageUp', page_down: 'PageDown', pgup: 'PageUp', pgdn: 'PageDown', pgdown: 'PageDown', space: ' ', spacebar: ' ', insert: 'Insert',
   shift: 'Shift', ctrl: 'Control', control: 'Control', alt: 'Alt', option: 'Alt', cmd: 'Meta', meta: 'Meta', command: 'Meta', super: 'Meta', win: 'Meta', windows: 'Meta',
 };
 
@@ -32,10 +32,29 @@ function keyValue(name) {
 
 const MODS = new Set(['', '', '', '']);
 
-function parseModifiers(s) {
-  if (!s)
-    return [];
-  return s.split('+').map(p => p.trim()).filter(Boolean).map(keyValue).filter(v => MODS.has(v));
+/** "ctrl+shift", "ctrl shift" or "ctrl, shift" -> key values. Throws on anything that isn't a modifier key. */
+export function parseModifiers(s) {
+  return String(s ?? '').split(/[\s,+]+/).filter(Boolean).map((p) => {
+    const v = keyValue(p);
+    if (!MODS.has(v))
+      throw new Error(`"${p}" is not a modifier key.`);
+    return v;
+  });
+}
+
+const comboKeys = (combo) => {
+  const parts = combo.split('+').filter(p => p !== '');
+  if (combo === '+' || combo.endsWith('++'))
+    parts.push('+');
+  return parts.map(keyValue);
+};
+
+/** "ctrl+a Backspace" -> ["ctrl+a", "Backspace"]. "ctrl + a" is one combo too. Throws on an unknown key, before anything is pressed. */
+export function parseCombos(text) {
+  const joined = String(text ?? '').trim().replace(/(?<=^|[\s+])(ctrl|control|alt|option|shift|cmd|command|meta|super|win|windows)\s*\+\s*(?=\S)/gi, '$1+');
+  const combos = joined.split(/\s+/).filter(Boolean);
+  combos.forEach(comboKeys);
+  return combos;
 }
 
 const mouse = (actions) => [{ type: 'pointer', id: 'foxwright-mouse', parameters: { pointerType: 'mouse' }, actions }];
@@ -456,10 +475,7 @@ export class Bidi {
   async keys(context, combos, repeat = 1, guard = async () => {}, progress = {}) {
     const seq = [];
     for (const combo of combos) {
-      const parts = combo.split('+').filter(p => p !== '');
-      if (combo.endsWith('++'))
-        parts.push('+');
-      const values = parts.map(keyValue);
+      const values = comboKeys(combo);
       const acts = [];
       for (const v of values) acts.push({ type: 'keyDown', value: v });
       for (const v of [...values].reverse()) acts.push({ type: 'keyUp', value: v });

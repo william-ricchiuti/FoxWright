@@ -12,11 +12,13 @@ import { z } from 'zod';
 import { HelperClient, CANCELLED_MSG } from './client.js';
 import { connectedBrowsers } from './browsers.js';
 import { siteOfUrl, INHERITS } from './sites.js';
-import { Bidi } from './bidi.js';
+import { Bidi, parseCombos, parseModifiers } from './bidi.js';
 import { startRecording, stopRecording, clearRecording, isRecording, addFrame, exportGif, frameCount } from './gif.js';
 import { SECRET_DIRS, holdsPrivateKey, isKeynote, isSecretPath } from './secret-files.js';
 import { adaptToExtension, explainOldExtensionError, describeVersionMismatch } from './compat.js';
 
+const MAC = process.platform === 'darwin';
+const MOD = MAC ? 'cmd' : 'ctrl'; // the shortcut key in the texts the agent reads
 const VERSION = typeof __FOXWRIGHT_VERSION__ !== 'undefined' ? __FOXWRIGHT_VERSION__ : '0.0.0';
 
 const INSTRUCTIONS = `Foxwright lets you operate the user's real Firefox browser (their logged-in profile).
@@ -353,9 +355,23 @@ async function trustedComputer(a) {
   }
 }
 
+/** The key combos of a `key` action. Throws on an unknown key or modifier name, so that nothing is pressed and the agent is told so. */
+function checkKeys(a) {
+  try {
+    if (/click$/.test(a.action))
+      parseModifiers(a.modifiers);
+    if (a.action !== 'key')
+      return undefined;
+    const combos = parseCombos(a.text);
+    if (!combos.length)
+      throw new Error('The key action needs text, e.g. "Enter".');
+    return combos;
+  } catch (e) {
+    throw Object.assign(new Error(`${e.message} Nothing was pressed. Keys are names like Enter, Tab, ArrowDown, Space or one character; combine them with +, as in "${MOD}+a". To enter text, use the type action.`), { fromHelper: true });
+  }
+}
+
 async function trustedComputerInner(a, st) {
-  if (a.action === 'key' && ZOOM_KEYS.test(String(a.text || '').trim()))
-    throw Object.assign(new Error('Page zoom shortcuts are not supported; use the zoom action to magnify a region instead.'), { fromHelper: true });
   // WebDriver gives these characters a meaning (U+E007 is Enter): what looks like odd text would press keys.
   if ((a.action === 'type' || a.action === 'key') && /[\uE000-\uE05D]/.test(String(a.text ?? '')))
     throw Object.assign(new Error('The text has private-use characters (U+E000 to U+E05D), which Firefox would take as key presses such as Enter. Nothing was typed. Leave them out, and use the key action for keys.'), { fromHelper: true });
@@ -365,6 +381,9 @@ async function trustedComputerInner(a, st) {
   await helper.connect();
   const connection = helper.generation;
   const pausesAtStart = callScope.getStore()?.pauses ?? pauseCount;
+  const combos = checkKeys(a); // before the user is asked or anything is sent
+  if (combos?.some(c => ZOOM_KEYS.test(c)))
+    throw Object.assign(new Error('Page zoom shortcuts are not supported; use the zoom action to magnify a region instead.'), { fromHelper: true });
   const top = await bidi.contextFor(a.tabId, helper, 0);
   const checkStop = () => {
     if (pauseCount !== pausesAtStart)
@@ -520,7 +539,7 @@ async function trustedComputerInner(a, st) {
     case 'type':
     case 'key': {
       // Keyboard input must go to the (possibly out-of-process) frame that has focus.
-      const f = (await helper.call('_focus', { tabId: a.tabId, action: a.action, text: a.text, repeat: a.repeat, action_summary: a.action_summary, forType: a.action === 'type' }))?.data || { frameId: 0 };
+      const f = (await helper.call('_focus', { tabId: a.tabId, action: a.action, text: combos ? combos.join(' ') : a.text, repeat: a.repeat, action_summary: a.action_summary, forType: a.action === 'type' }))?.data || { frameId: 0 };
       const ctx = f.frameId ? await bidi.contextFor(a.tabId, helper, f.frameId) : top;
       await bind(top);
       await bind(ctx, f.origin);
@@ -530,7 +549,6 @@ async function trustedComputerInner(a, st) {
           ? `Sent ${(a.text ?? '').length} key presses, but no text field was focused (focus is on ${f.target || 'the page'}), so nothing was typed into a field. Click the field first, then type.`
           : `Typed ${(a.text ?? '').length} characters into ${f.target || 'the focused element'}.${f.waited >= 0 ? ` (Waited ${f.waited} ms for focus to move into it first.)` : ''}`;
       } else {
-        const combos = String(a.text || '').trim().split(/\s+/).filter(Boolean);
         const times = Math.max(1, Math.min(100, a.repeat || 1));
         if (f.readOnlyKeys) {
           // A read-only site: one key at a time, and the extension checks focus before each
@@ -726,7 +744,8 @@ export async function runMcp() {
         const why = !trusted && bidi.lastError && !/ECONNREFUSED/.test(bidi.lastError) ? ` Something answered on port ${port}, but real input couldn't start: ${bidi.lastError}.${/Maximum number of active sessions/i.test(bidi.lastError) ? ' Firefox allows one remote-control session and something still holds it (often a Foxwright MCP server that was force-quit). Restarting Firefox frees it.' : ''}` : '';
         if (/Maximum number of active sessions/i.test(why))
           toldSessionBusy = true;
-        r.content.push({ type: 'text', text: trusted ? 'Input mode: trusted (Firefox remote-debugging/WebDriver BiDi is active, so clicks and keys are real).' : `Input mode: synthetic DOM events (start Firefox with --remote-debugging-port=${port} for real, trusted input).${why}` });
+        const shortcuts = `\nShortcuts: this is ${MAC ? 'a Mac, use cmd (cmd+a selects all), not ctrl' : 'not a Mac, use ctrl (ctrl+a selects all), not cmd'}.`;
+        r.content.push({ type: 'text', text: (trusted ? 'Input mode: trusted (Firefox remote-debugging/WebDriver BiDi is active, so clicks and keys are real).' : `Input mode: synthetic DOM events (start Firefox with --remote-debugging-port=${port} for real, trusted input).${why}`) + shortcuts });
       }
       const warn = await versionWarning();
       if (warn)
@@ -876,9 +895,9 @@ export async function runMcp() {
     description: `Use mouse and keyboard on a Foxwright tab, or take screenshots. Click only what the task needs: looking up or comparing needs no clicks on buttons like "Add to basket".
 Actions:
 * screenshot: capture the visible viewport. Coordinates for other actions use this image's pixel grid.
-* left_click / right_click / double_click / triple_click / hover: at coordinate [x, y] or on ref. Optional modifiers like "ctrl", "shift", "cmd+shift".
+* left_click / right_click / double_click / triple_click / hover: at coordinate [x, y] or on ref. Optional modifiers like "${MOD}", "shift", "${MOD}+shift".
 * type: type text into the focused element (click the field first). A line break presses Enter, which sends in a chat box; to fill in several lines, use form_input. (With simulated input, text over 300 characters goes in as one piece, without Enter.)
-* key: press keys, space-separated, e.g. "Enter", "Tab Tab", "ctrl+a Backspace", "cmd+Enter". Use repeat to press many times.
+* key: press keys, space-separated, e.g. "Enter", "Tab Tab", "${MOD}+a Backspace", "${MOD}+Enter". Use repeat to press many times.
 * scroll: scroll at coordinate (or ref) in scroll_direction by scroll_amount wheel ticks (default 3).
 * scroll_to: scroll ref into view.
 * left_click_drag: drag from start_coordinate to coordinate.
@@ -890,7 +909,7 @@ Actions:
       coordinate: coord.optional().describe('[x, y] in screenshot pixels.'),
       ref: z.string().optional().describe('Element ref from read_page/find; alternative to coordinate for clicks, hover, scroll, scroll_to.'),
       text: z.string().optional().describe('Text for "type", keys for "key", or for "wait" the text to wait for.'),
-      modifiers: z.string().optional().describe('Modifier keys for clicks, e.g. "ctrl", "shift", "cmd+shift".'),
+      modifiers: z.string().optional().describe('Modifier keys for clicks.'),
       duration: numish(z.number()).optional().describe('Seconds, for a plain "wait" (max 10).'),
       text_gone: z.string().optional().describe('For "wait": wait until this text is no longer on the page.'),
       ref_gone: z.string().optional().describe('For "wait": wait until this element is removed or hidden (e.g. a spinner or a closing dialog).'),

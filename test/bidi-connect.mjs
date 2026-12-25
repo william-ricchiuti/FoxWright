@@ -134,7 +134,7 @@ check(other instanceof Error && /Could not match/.test(other.message), 'after a 
 const chunks = [];
 const progress = {};
 await bidi.type('work-tab-5', 'ab\ncd', async ({ afterEnter }) => { chunks.push(afterEnter); }, progress);
-const typed = ff.performed.slice(-2).map(p => p.actions[0].actions.filter(x => x.type === 'keyDown').map(x => x.value === '' ? '⏎' : x.value).join(''));
+const typed = ff.performed.slice(-2).map(p => p.actions[0].actions.filter(x => x.type === 'keyDown').map(x => x.value === '\uE006' ? '⏎' : x.value).join(''));
 check(JSON.stringify(typed) === '["ab⏎","cd"]' && JSON.stringify(chunks) === '[false,true]' && progress.sent === 5, 'a chunk ends at each Enter, and the next check knows it followed an Enter', `chunks ${JSON.stringify(typed)}, afterEnter ${JSON.stringify(chunks)}, sent ${progress.sent}`);
 const stopAt = await bidi.type('work-tab-5', 'x'.repeat(30) + '\n' + 'y'.repeat(30), async ({ afterEnter }) => { if (afterEnter) throw new Error('moved'); }, progress).then(() => null, e => e);
 check(stopAt?.message === 'moved' && progress.sent === 31, 'a check that throws stops typing, and progress says how much was delivered', `error ${stopAt?.message}, sent ${progress.sent}`);
@@ -142,7 +142,7 @@ check(stopAt?.message === 'moved' && progress.sent === 31, 'a check that throws 
 // ---------- navigation events: an Enter that submits a form is noticed ----------
 check(bidi.watching, 'subscribed to navigation events');
 ff.onPerform = (p, ws) => {
-  if (!p.actions[0].actions.some(x => x.value === ''))
+  if (!p.actions[0].actions.some(x => x.value === '\uE006'))
     return;
   // Like a form submit: the navigation starts right after the key, the new document a bit later.
   setTimeout(() => ws.send(JSON.stringify({ type: 'event', method: 'browsingContext.navigationStarted', params: { context: p.context, url: 'http://a.test/redirect' } })), 20);
@@ -194,6 +194,19 @@ check(ff.clicks.length === 1 && String(ff.clicks[0].down) === '50,60', 'the next
 ff.clicks = [];
 await bidi.drag(T, 10, 20, 300, 400);
 check(ff.clicks.length === 1 && String(ff.clicks[0].down) === '10,20' && String(ff.clicks[0].up) === '300,400', 'a drag that works still ends where it should', JSON.stringify(ff.clicks));
+
+// ---------- key names ----------
+const { parseCombos, parseModifiers } = await import(path.join(root, 'host/src/bidi.js'));
+const thrown = (fn) => { try { return JSON.stringify(fn()); } catch (e) { return e.message; } };
+for (const [text, want] of [['ctrl+a Backspace', '["ctrl+a","Backspace"]'], ['ctrl + shift + p  Tab', '["ctrl+shift+p","Tab"]'], ['+', '["+"]'], ['ctrl++', '["ctrl++"]'], ['a + b', '["a","+","b"]'], ['PgDn', '["PgDn"]'],
+  ['ctrl+Retrun', 'Unknown key "Retrun".'], ['Tab,', 'Unknown key "Tab,".'], ['Tab F13', 'Unknown key "F13".']])
+  check(thrown(() => parseCombos(text)) === want, `key "${text}" is ${want}`, thrown(() => parseCombos(text)));
+for (const m of ['ctrl+shift', 'ctrl shift', 'ctrl, shift'])
+  check(parseModifiers(m).length === 2, `modifiers "${m}" are two keys`, thrown(() => parseModifiers(m)));
+check(/not a modifier/.test(thrown(() => parseModifiers('Enter'))) && parseModifiers(undefined).length === 0, 'a key that is no modifier is refused', thrown(() => parseModifiers('Enter')));
+ff.performed.length = 0;
+await bidi.keys(T, ['+', 'Enter']);
+check(ff.performed.flatMap(p => p.actions[0].actions).map(x => x.value).join() === '+,+,\uE006,\uE006', '"+" presses the plus key, and Enter is the main Enter key (U+E006), not the numeric keypad\'s', JSON.stringify(ff.performed));
 
 await bidi.close();
 await new Promise(r => setTimeout(r, 100));

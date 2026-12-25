@@ -122,7 +122,22 @@ const until = async (cond) => {
 };
 
 console.log('Foxwright real input, offline (fake extension and fake Firefox)');
-await call('tabs_context_mcp', {}); // connects real input
+
+await test('tabs_context_mcp says the input is real and which key this computer uses for shortcuts', async () => {
+  const r = await call('tabs_context_mcp', {});
+  expect(/Input mode: trusted/.test(r.text), r.text);
+  expect(process.platform === 'darwin' ? /this is a Mac, use cmd/.test(r.text) : /use ctrl/.test(r.text), r.text);
+  const c = (await client.listTools()).tools.find(t => t.name === 'computer');
+  expect(c.description.includes(process.platform === 'darwin' ? '"cmd+a Backspace"' : '"ctrl+a Backspace"'), c.description);
+});
+
+await test('a mistyped key: nothing is pressed, and the agent is told so instead of "was sent"', async () => {
+  for (const args of [{ action: 'key', text: 'Tab ctrl+Retrun' }, { action: 'key', text: ' ' }, { action: 'left_click', coordinate: [5, 5], modifiers: 'ctrl+foo' }]) {
+    const before = commands;
+    const r = await computer(args);
+    expect(r.isError && /Nothing was pressed/.test(r.text) && !/was sent/.test(r.text) && commands === before, `${JSON.stringify(args)}: ${r.text} (${commands - before} commands)`);
+  }
+});
 
 await test('two parallel texts for one tab, one of them without tabId, do not mix', async () => {
   typed = '';
