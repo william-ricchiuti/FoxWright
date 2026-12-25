@@ -16,6 +16,9 @@ const OLD_HOST_NAME = 'zenko';
 const OLD_REG_KEY = `HKCU\\Software\\Mozilla\\NativeMessagingHosts\\${OLD_HOST_NAME}`;
 const STORE_URL = 'https://addons.mozilla.org/firefox/addon/foxwright/';
 const CLIENTS_URL = 'https://github.com/william-ricchiuti/FoxWright/blob/main/docs/CLIENTS.md';
+// Linux inside Windows. Firefox on Windows can't see anything installed there.
+const isWSL = process.platform === 'linux' && !!process.env.WSL_DISTRO_NAME;
+const WSL_FIX = `If your Firefox is the Windows one, run setup in a Windows terminal (PowerShell) instead, and connect an AI app that runs on Windows: ${SETUP_LATEST}`;
 const VERSION = typeof __FOXWRIGHT_VERSION__ !== 'undefined' ? __FOXWRIGHT_VERSION__ : '0.0.0';
 // Colour only on a terminal, and never with NO_COLOR (https://no-color.org): AI agents, logs and
 // pasted output get plain text instead of escape codes.
@@ -427,21 +430,33 @@ export function mcpCommand() {
 }
 
 /** The launcher Firefox runs: tries each Node in turn, then `node` on PATH, else says why it can't start. */
-export function launcherScript(nodes, app = appScript(), log = logPath(), { win = isWin, dir = path.dirname(wrapperPath()) } = {}) {
+export function launcherScript(nodes, app = appScript(), log = logPath(), { win = isWin, dir = path.dirname(wrapperPath()), env = process.env } = {}) {
   const noNode = `Foxwright: no Node.js found (tried ${nodes.join(', ')} and node on PATH). Install Node.js 20 or newer, then run: ${SETUP_LATEST}`;
   if (win) {
-    const bat = (s) => s.replace(/%/g, '%%');
+    const esc = (s) => s.replace(/%/g, '%%');
     // cmd.exe reads a .bat in the OEM code page, not UTF-8: a profile path like C:\Users\José written
     // here would come out mangled. Files in the launcher's own folder are named relative to it
     // instead (%~dp0 is that folder, ending in a backslash), so no profile path is written for them.
+    // Other files under the profile (a Node.js from fnm, nvm or scoop) go by the variable Windows
+    // keeps that folder in, when their path isn't plain ASCII.
+    const bat = (p) => {
+      if (/[^\x20-\x7e]/.test(p)) {
+        for (const name of ['LOCALAPPDATA', 'APPDATA', 'USERPROFILE']) {
+          const base = (env[name] || '').replace(/\\+$/, '');
+          if (base && p.toLowerCase().startsWith(base.toLowerCase() + '\\'))
+            return `%${name}%${esc(p.slice(base.length))}`;
+        }
+      }
+      return esc(p);
+    };
     const own = (p) => {
       const rel = path.win32.relative(dir, p);
-      return rel && !rel.startsWith('..') && !path.win32.isAbsolute(rel) ? `%~dp0${bat(rel)}` : bat(p);
+      return rel && !rel.startsWith('..') && !path.win32.isAbsolute(rel) ? `%~dp0${esc(rel)}` : bat(p);
     };
     return [
       '@echo off',
       `rem Foxwright helper launcher, written by \`foxwright setup\` ${VERSION}. Firefox runs it to start the helper.`,
-      `rem nodes: ${JSON.stringify(nodes)}`,
+      `rem nodes: ${JSON.stringify(nodes).replace(/[^\x20-\x7e]/g, ch => `\\u${ch.charCodeAt(0).toString(16).padStart(4, '0')}`)}`,
       'set "FW_NODE="',
       ...nodes.map(n => `if not defined FW_NODE if exist "${bat(n)}" set "FW_NODE=${bat(n)}"`),
       'if not defined FW_NODE for %%I in (node.exe) do if not "%%~$PATH:I"=="" set "FW_NODE=%%~$PATH:I"',
@@ -933,6 +948,9 @@ export async function setup(flags) {
       console.log(c.warn('Found Snap or Flatpak Firefox (Ubuntu\'s built-in Firefox is a Snap). Its sandbox usually can\'t start this helper, so Foxwright would stay at "Helper not found". If that is the Firefox you use, install Firefox from Mozilla\'s .deb repository or tarball and add Foxwright to it: https://support.mozilla.org/kb/install-firefox-linux'));
   }
 
+  if (isWSL)
+    console.log(c.warn(`This is WSL (Linux inside Windows): only a Firefox that runs inside WSL can use this helper. ${WSL_FIX}`));
+
   // 4. Hook up AI clients. A failure here never undoes the steps above: say what to run instead.
   const { command, args } = mcpCommand();
   const addToClaudeCode = ['mcp', 'add', '--scope', 'user', 'foxwright', ...claudeCodeEnvArgs(), '--', command, ...args];
@@ -1235,7 +1253,10 @@ function profileRoots() {
   }
   if (isWin) {
     const ad = process.env.APPDATA || path.join(home, 'AppData', 'Roaming');
-    return [['Firefox', path.join(ad, 'Mozilla', 'Firefox')], ['LibreWolf', path.join(ad, 'librewolf')], ['Waterfox', path.join(ad, 'Waterfox')], ['Floorp', path.join(ad, 'Floorp')], ['Zen', path.join(ad, 'zen')]];
+    // Firefox from the Microsoft Store is a package with an AppData of its own
+    // (https://support.mozilla.org/kb/profiles-where-firefox-stores-user-data).
+    const store = packageDirs(/^Mozilla\.Firefox/i).map(d => ['Firefox', path.join(d, 'LocalCache', 'Roaming', 'Mozilla', 'Firefox')]);
+    return [['Firefox', path.join(ad, 'Mozilla', 'Firefox')], ...store, ['LibreWolf', path.join(ad, 'librewolf')], ['Waterfox', path.join(ad, 'Waterfox')], ['Floorp', path.join(ad, 'Floorp')], ['Zen', path.join(ad, 'zen')]];
   }
   return [
     ['Firefox', path.join(home, '.mozilla', 'firefox')],
@@ -1583,6 +1604,8 @@ export async function doctor({ share = false } = {}) {
       bad(`${ff.running ? 'Firefox is running, but the' : 'The'} Foxwright extension isn't connected (not installed, disabled, or it can't start the helper)`,
         `If the extension isn't installed: ${STORE_URL} . If it is, enable it in about:addons, then restart Firefox.`);
     }
+    if (isWSL && !ff.running)
+      warn('This is WSL (Linux inside Windows): Firefox on Windows can\'t use a helper installed here', WSL_FIX);
     // Not running (or not recognisable) as a Snap/Flatpak, but that is the only Firefox installed.
     const boxed = ff.sandbox ? null : sandboxedFirefoxOnly();
     if (boxed)

@@ -50,7 +50,7 @@ function sandbox() {
   const bin = path.join(home, 'bin');
   fs.mkdirSync(bin);
   const env = { ...process.env, HOME: home, USERPROFILE: home, PATH: `${bin}${path.delimiter}/usr/bin${path.delimiter}/bin`, FOXWRIGHT_TEST_PS: '', FOXWRIGHT_BIDI_PORT: '1' };
-  for (const k of ['FOXWRIGHT_HOME', 'FOXWRIGHT_SOCKET', 'FOXWRIGHT_NATIVE_MANIFEST_DIR', 'FOXWRIGHT_BIDI_URL', 'XDG_CONFIG_HOME', 'FNM_DIR', 'VOLTA_HOME', 'MISE_DATA_DIR', 'ASDF_DATA_DIR', 'CLAUDE_CONFIG_DIR'])
+  for (const k of ['FOXWRIGHT_HOME', 'FOXWRIGHT_SOCKET', 'FOXWRIGHT_NATIVE_MANIFEST_DIR', 'FOXWRIGHT_BIDI_URL', 'XDG_CONFIG_HOME', 'FNM_DIR', 'VOLTA_HOME', 'MISE_DATA_DIR', 'ASDF_DATA_DIR', 'CLAUDE_CONFIG_DIR', 'WSL_DISTRO_NAME'])
     delete env[k];
   const run = (args, extra = {}, { file = cli, uid } = {}) => {
     const r = spawnSync(process.execPath, [file, ...args], { uid, gid: uid, env: { ...env, ...extra }, encoding: 'utf8', timeout: 60000 });
@@ -68,8 +68,7 @@ function runLauncher(sb, extra = {}) {
   const r = spawnSync('/bin/sh', ['-c', 'sleep 0.5 | "$0" "$@"', sb.launcher, '/x/foxwright.json', 'kitsune@william-ricchiuti.com'], { env: { ...sb.env, ...extra }, encoding: 'utf8', timeout: 30000 });
   return { code: r.status, err: r.stderr || '', log: fs.existsSync(path.join(sb.home, '.foxwright/helper.log')) ? fs.readFileSync(path.join(sb.home, '.foxwright/helper.log'), 'utf8') : '' };
 }
-function writeProfile(home, { ext }) {
-  const rootDir = isMac ? path.join(home, 'Library/Application Support/Firefox') : path.join(home, '.mozilla/firefox');
+function writeProfile(home, { ext, rootDir = isMac ? path.join(home, 'Library/Application Support/Firefox') : path.join(home, '.mozilla/firefox') }) {
   fs.mkdirSync(path.join(rootDir, 'abc.default-release'), { recursive: true });
   fs.writeFileSync(path.join(rootDir, 'profiles.ini'), '[General]\nStartWithLastProfile=1\n\n[Profile0]\nName=default-release\nIsRelative=1\nPath=abc.default-release\nDefault=1\n');
   const addons = [{ id: 'uBlock0@raymondhill.net', active: true }];
@@ -103,6 +102,17 @@ await test('Windows launcher: the helper and the log are named relative to the l
   // Paths outside the launcher's folder (FOXWRIGHT_HOME elsewhere, tests) are written out as before.
   const other = S.launcherScript([node], 'D:\\fw\\app\\foxwright.mjs', 'D:\\100%\\helper.log', { win: true, dir });
   expect(other.includes('"%FW_NODE%" "D:\\fw\\app\\foxwright.mjs" host %*') && other.includes('>>"D:\\100%%\\helper.log" echo '), other);
+});
+
+await test('Windows launcher: a Node.js under a profile folder with other letters is named by its Windows variable', () => {
+  const env = { USERPROFILE: 'C:\\Users\\José', APPDATA: 'C:\\Users\\José\\AppData\\Roaming', LOCALAPPDATA: 'C:\\Users\\José\\AppData\\Local' };
+  const nodes = ['C:\\Program Files\\nodejs\\node.exe', 'c:\\users\\josé\\scoop\\apps\\nodejs\\current\\node.exe', `${env.APPDATA}\\fnm\\aliases\\100%\\node.exe`, `${env.LOCALAPPDATA}\\Volta\\bin\\node.exe`];
+  const dir = `${env.USERPROFILE}\\.foxwright`;
+  const text = S.launcherScript(nodes, `${dir}\\app\\foxwright.mjs`, `${dir}\\helper.log`, { win: true, dir, env });
+  expect(!/[^\x00-\x7f]/.test(text), text);
+  const tried = [...text.matchAll(/if exist "([^"]+)" set "FW_NODE=([^"]+)"/g)].map(m => m[1] === m[2] && m[1]);
+  expect(JSON.stringify(tried) === JSON.stringify([nodes[0], '%USERPROFILE%\\scoop\\apps\\nodejs\\current\\node.exe', '%APPDATA%\\fnm\\aliases\\100%%\\node.exe', '%LOCALAPPDATA%\\Volta\\bin\\node.exe']), text);
+  expect(JSON.stringify(S.launcherNodes(text)) === JSON.stringify(nodes), `doctor reads ${JSON.stringify(S.launcherNodes(text))}`);
 });
 
 await test('parseProcessList finds this user\'s Firefox (macOS ps and Windows tasklist output), sandboxKind spots Snap/Flatpak', () => {
@@ -494,6 +504,15 @@ await test('Windows: a packaged Claude Desktop\'s own copy of the settings file 
   expect(!read(own).mcpServers.foxwright && read(own).mcpServers.mine && !read(usual).mcpServers.foxwright && read(usual).mcpServers.other, r.out);
 }, { skip: noFakeWindows });
 
+await test('Windows: doctor finds the extension in a Firefox from the Microsoft Store', () => {
+  const sb = windowsSandbox();
+  expect(sb.run(['setup']).code === 0, 'setup');
+  writeProfile(sb.home, { ext: null, rootDir: path.join(sb.roaming, 'Mozilla/Firefox') }); // an older, ordinary Firefox
+  writeProfile(sb.home, { ext: 'enabled', rootDir: path.join(sb.local, 'Packages/Mozilla.Firefox_n80bbvh6b1yt2/LocalCache/Roaming/Mozilla/Firefox') });
+  const r = sb.run(['doctor'], { FOXWRIGHT_TEST_PS: '"firefox.exe","5120","Console","1","300,000 K"' });
+  expect(/extension is enabled \(Firefox profile "default-release"\)/.test(r.out), r.out);
+}, { skip: noFakeWindows });
+
 await test('Windows: the entry of an install under an old name goes, although its path has backslashes', () => {
   const sb = windowsSandbox();
   const cfg = path.join(sb.roaming, 'Claude/claude_desktop_config.json');
@@ -503,6 +522,17 @@ await test('Windows: the entry of an install under an old name goes, although it
   const servers = JSON.parse(fs.readFileSync(cfg, 'utf8')).mcpServers;
   expect(!servers.zenko && servers.foxwright, r.out);
 }, { skip: noFakeWindows });
+
+await test('WSL: setup and doctor say that Firefox on Windows can\'t use this helper', () => {
+  const sb = sandbox();
+  const wsl = { WSL_DISTRO_NAME: 'Ubuntu' };
+  expect(/This is WSL.*run setup in a Windows terminal/.test(sb.run(['setup'], wsl).out), 'setup');
+  let r = sb.run(['doctor'], wsl);
+  expect(/This is WSL/.test(r.out) && /\d\. If your Firefox is the Windows one/.test(r.out), r.out);
+  r = sb.run(['doctor'], { ...wsl, FOXWRIGHT_TEST_PS: firefoxPs() });
+  expect(!/This is WSL/.test(r.out), `Firefox runs inside WSL:\n${r.out}`);
+  expect(!/WSL/.test(sb.run(['setup']).out + sb.run(['doctor']).out), 'not WSL');
+}, { skip: !isLinux && 'Linux only' });
 
 // ---------- sudo, and folders this user can't write to ----------
 const isRoot = process.getuid?.() === 0;
