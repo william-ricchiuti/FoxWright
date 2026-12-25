@@ -79,7 +79,7 @@ function prepareKeyDir(dir) {
     return;
   const st = fs.statSync(dir);
   if (st.uid !== myUid())
-    throw new Error(`Foxwright's folder ${dir} belongs to another user, so a key kept there can't be trusted. Set FOXWRIGHT_HOME to a folder of your own, or remove that folder.`);
+    throw new Error(`Foxwright's folder ${dir} belongs to another user, so a key kept there can't be trusted. This usually comes from running Foxwright's setup with sudo. \`npx foxwright-firefox doctor\` says how to make it yours again.`);
   if (st.mode & 0o022) {
     try {
       fs.chmodSync(dir, 0o700);

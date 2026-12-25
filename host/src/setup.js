@@ -290,6 +290,71 @@ function backupOnce(file) {
 }
 
 /**
+ * With `sudo`, setup would fill the person's home folder with files of root, which their Firefox and
+ * their next setup then can't use. True only when sudo was used and the home folder is someone
+ * else's: root in a container or on a CI machine has its own home folder and may go on.
+ */
+export function wrongUser({ uid = process.getuid?.(), env = process.env, home = os.homedir() } = {}) {
+  if (uid !== 0 || !env.SUDO_USER)
+    return false;
+  try {
+    return fs.statSync(home).uid !== 0;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Which of `dirs` (or, for one that doesn't exist yet, the folder it would be made in) this user can't
+ * write to: null, or { text, fix } to show. The usual cause is an earlier setup run with sudo.
+ */
+function notWritable(dirs) {
+  if (isWin)
+    return null;
+  const uid = process.getuid(), home = os.homedir();
+  const owner = (p) => fs.statSync(p).uid;
+  const inHome = (p) => (realpath(p) || p).startsWith((realpath(home) || home) + path.sep);
+  const blocked = [], mine = [];
+  for (let d of dirs) {
+    // A folder inside one that is closed to this user looks missing too: that one is then named.
+    while (!fs.existsSync(d) && path.dirname(d) !== d)
+      d = path.dirname(d);
+    try {
+      fs.accessSync(d, fs.constants.R_OK | fs.constants.W_OK | fs.constants.X_OK);
+      continue;
+    } catch { /* blocked */ }
+    if (owner(d) !== uid && inHome(d)) {
+      while (inHome(path.dirname(d)) && owner(path.dirname(d)) === owner(d)) // ~/.mozilla, if that isn't theirs either
+        d = path.dirname(d);
+      mine.push(d);
+    }
+    blocked.push(d);
+  }
+  if (!blocked.length)
+    return null;
+  const names = [...new Set(blocked)].join(' and ');
+  if (mine.length !== blocked.length)
+    return { text: `Foxwright can't write to ${names}`, fix: `Check who owns ${names} and make it writable for you, then run this command again.` };
+  const take = [...mine, ...claudeDesktopConfigPaths().filter(f => fs.existsSync(f) && owner(f) !== uid && inHome(f))];
+  return {
+    text: `Foxwright can't use ${names}: it belongs to another user, usually because setup was once run with sudo`,
+    fix: `Make it yours again:  sudo chown -R "$(id -un)" ${[...new Set(take)].map(shellQuote).join(' ')}\n     Then run this command again, without sudo.`,
+  };
+}
+/** Stop setup or uninstall before it changes anything if this user can't do it. */
+function requireOwnFolders(command, dirs) {
+  if (wrongUser()) {
+    console.error(`Run this without sudo: Foxwright belongs in your own home folder, and files made there by the administrator (root) would keep Firefox from starting it. Nothing was changed.\n    ${command}`);
+    process.exit(1);
+  }
+  const no = notWritable(dirs);
+  if (no) {
+    console.error(`${no.text}. Nothing was changed.\n  ${no.fix}`);
+    process.exit(1);
+  }
+}
+
+/**
  * One setup (or uninstall) at a time: two at once could interleave their writes. A lock left by a
  * run that crashed (its process is gone, or it is over 10 minutes old) is taken over.
  */
@@ -774,6 +839,7 @@ export async function setup(flags) {
     process.exit(1);
   }
 
+  requireOwnFolders([SETUP_LATEST, ...flags].join(' '), [foxwrightDir(), appDir(), nativeManifestDir()]);
   if (!takeSetupLock()) {
     console.error(`Another Foxwright setup is running right now (${path.join(foxwrightDir(), 'setup.lock')}). Wait for it to finish, then run this command again if you still need to.`);
     process.exit(1);
@@ -1286,6 +1352,17 @@ export async function doctor({ share = false } = {}) {
   if (parseInt(process.versions.node) < 20)
     bad(`Node.js ${process.versions.node} is too old`, 'Install Node.js 20 or newer (the LTS version from https://nodejs.org), open a new terminal window, then run setup again.');
 
+  // Folders of another user (setup run with sudo) look like a missing install, and running setup again
+  // would only fail.
+  // (A registration that is there works, whoever keeps its folder.)
+  const locked = notWritable([foxwrightDir(), appDir(), ...(fs.existsSync(manifestFile()) ? [] : [nativeManifestDir()])])
+    && notWritable([foxwrightDir(), appDir(), nativeManifestDir()]);
+  if (locked) {
+    report.push('Foxwright folders: not writable for this user');
+    bad(locked.text, locked.fix);
+    return finish();
+  }
+
   // 1. Set up at all?
   let manifest = null;
   let manifestError = null;
@@ -1536,6 +1613,7 @@ export async function doctor({ share = false } = {}) {
 // ---------- uninstall ----------
 
 export async function uninstall() {
+  requireOwnFolders('npx foxwright-firefox uninstall', [foxwrightDir(), ...(fs.existsSync(manifestFile()) ? [nativeManifestDir()] : [])]);
   if (fs.existsSync(foxwrightDir()) && !takeSetupLock()) {
     console.error(`A Foxwright setup is running right now (${path.join(foxwrightDir(), 'setup.lock')}). Wait for it to finish, then run uninstall again.`);
     process.exit(1);

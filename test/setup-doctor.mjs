@@ -52,8 +52,8 @@ function sandbox() {
   const env = { ...process.env, HOME: home, USERPROFILE: home, PATH: `${bin}${path.delimiter}/usr/bin${path.delimiter}/bin`, FOXWRIGHT_TEST_PS: '', FOXWRIGHT_BIDI_PORT: '1' };
   for (const k of ['FOXWRIGHT_HOME', 'FOXWRIGHT_SOCKET', 'FOXWRIGHT_NATIVE_MANIFEST_DIR', 'FOXWRIGHT_BIDI_URL', 'XDG_CONFIG_HOME', 'FNM_DIR', 'VOLTA_HOME', 'MISE_DATA_DIR', 'ASDF_DATA_DIR', 'CLAUDE_CONFIG_DIR'])
     delete env[k];
-  const run = (args, extra = {}, file = cli) => {
-    const r = spawnSync(process.execPath, [file, ...args], { env: { ...env, ...extra }, encoding: 'utf8', timeout: 60000 });
+  const run = (args, extra = {}, { file = cli, uid } = {}) => {
+    const r = spawnSync(process.execPath, [file, ...args], { uid, gid: uid, env: { ...env, ...extra }, encoding: 'utf8', timeout: 60000 });
     return { code: r.status, out: strip(r.stdout + r.stderr) };
   };
   const nmDir = isMac ? path.join(home, 'Library/Application Support/Mozilla/NativeMessagingHosts') : path.join(home, '.mozilla/native-messaging-hosts');
@@ -503,6 +503,81 @@ await test('Windows: the entry of an install under an old name goes, although it
   const servers = JSON.parse(fs.readFileSync(cfg, 'utf8')).mcpServers;
   expect(!servers.zenko && servers.foxwright, r.out);
 }, { skip: noFakeWindows });
+
+// ---------- sudo, and folders this user can't write to ----------
+const isRoot = process.getuid?.() === 0;
+const NOBODY = 65534;
+const chownAll = (dir, uid) => {
+  fs.lchownSync(dir, uid, uid);
+  if (fs.lstatSync(dir).isDirectory())
+    for (const n of fs.readdirSync(dir))
+      chownAll(path.join(dir, n), uid);
+};
+
+await test('sudo in someone else\'s home folder is refused; root in its own (a container, CI) is not', () => {
+  const sb = sandbox();
+  const mine = fs.statSync(sb.home).uid;
+  expect(S.wrongUser({ uid: 0, env: { SUDO_USER: 'ann' }, home: sb.home }) === (mine !== 0), 'root by sudo');
+  expect(!S.wrongUser({ uid: 0, env: {}, home: sb.home }), 'root without sudo');
+  expect(!S.wrongUser({ uid: 1000, env: { SUDO_USER: 'ann' }, home: sb.home }), 'an ordinary user');
+  if (!isRoot)
+    return;
+  let r = sb.run(['setup'], { SUDO_USER: 'ann' });
+  expect(r.code === 0, `root in its own home folder: ${r.out}`);
+  const ann = sandbox();
+  chownAll(ann.home, NOBODY);
+  for (const cmd of ['setup', 'uninstall']) {
+    r = ann.run([cmd], { SUDO_USER: 'ann' });
+    expect(r.code === 1 && /Run this without sudo/.test(r.out) && !fs.existsSync(path.join(ann.home, '.foxwright')) && !fs.existsSync(ann.nmDir), r.out);
+  }
+}, { skip: isWin && 'no sudo' });
+
+await test('after a setup with sudo: setup, uninstall and doctor say whose the folder is and how to take it back', () => {
+  const sb = sandbox();
+  expect(sb.run(['setup']).code === 0, 'setup as root'); // from before setup refused sudo
+  fs.lchownSync(sb.home, NOBODY, NOBODY);
+  const chown = `sudo chown -R "$(id -un)" ${path.join(sb.home, '.foxwright')} ${isMac ? '' : path.join(sb.home, '.mozilla')}`;
+  for (const cmd of ['setup', 'uninstall', 'doctor']) {
+    const r = sb.run([cmd], {}, { uid: NOBODY });
+    expect(r.code === 1 && /belongs to another user/.test(r.out) && r.out.includes(chown), `${cmd}:\n${r.out}`);
+    expect(!/\n\s+at /.test(r.out) && !/Re-run setup/.test(r.out), `${cmd}:\n${r.out}`);
+  }
+  const share = sb.run(['doctor', '--share'], {}, { uid: NOBODY });
+  expect(/not writable for this user/.test(share.out) && !share.out.includes(sb.home), share.out);
+  // The advice works.
+  for (const d of ['.foxwright', isMac ? 'Library' : '.mozilla'])
+    chownAll(path.join(sb.home, d), NOBODY);
+  const r = sb.run(['setup'], {}, { uid: NOBODY });
+  expect(r.code === 0 && /Installed helper/.test(r.out), r.out);
+}, { skip: !isRoot && 'needs root to make folders of another user' });
+
+await test('a folder setup can\'t write to stops it before it changes anything, without a stack trace', () => {
+  const sb = sandbox();
+  const uid = isRoot ? NOBODY : undefined;
+  if (isRoot)
+    chownAll(sb.home, NOBODY);
+  fs.mkdirSync(sb.nmDir, { recursive: true });
+  if (isRoot)
+    chownAll(sb.home, NOBODY);
+  fs.chmodSync(sb.nmDir, 0o500);
+  let r = sb.run(['setup'], {}, { uid });
+  expect(r.code === 1 && r.out.includes(`can't write to ${sb.nmDir}`) && !/\n\s+at /.test(r.out), r.out);
+  expect(!fs.existsSync(path.join(sb.home, '.foxwright')), 'setup had begun');
+  fs.chmodSync(sb.nmDir, 0o700);
+  expect(sb.run(['setup'], {}, { uid }).code === 0, 'setup');
+  // A registration that works in a folder kept by something else is no problem for doctor.
+  fs.chmodSync(sb.nmDir, 0o500);
+  r = sb.run(['doctor'], {}, { uid });
+  fs.chmodSync(sb.nmDir, 0o700);
+  expect(!/can't write/.test(r.out) && /Registered with Firefox/.test(r.out), r.out);
+  // Something the first look doesn't cover: still a sentence that names the file.
+  const app = path.join(sb.home, '.foxwright/app/foxwright.mjs');
+  fs.chmodSync(app, 0o000);
+  fs.rmSync(path.join(sb.home, '.foxwright/app/VERSION'));
+  fs.chmodSync(sb.launcher, 0o000);
+  r = sb.run(['doctor'], {}, { uid });
+  expect(r.code === 1 && r.out.includes(`no permission for ${sb.launcher}`) && !/\n\s+at /.test(r.out), r.out);
+}, { skip: isWin && 'POSIX permissions' });
 
 await test('--help and unknown options change nothing', () => {
   const sb = sandbox();
