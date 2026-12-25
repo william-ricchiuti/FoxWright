@@ -174,4 +174,40 @@ await test('get_page_text shows how long the text in a masked editor is, not the
   p.close();
 });
 
+// ---------- controls that take no clicks ----------
+
+const GREYED = '<main data-box="0,0,800,5000"><button>Back</button><button disabled style="pointer-events:none">Place order</button><button disabled style="pointer-events:none" data-box="0,4000,100,20">Far below</button><input type=checkbox aria-label="Styled elsewhere" data-box="0,0,0,0"></main>';
+
+await test('find lists a greyed-out button that takes no clicks, without a ref', async () => {
+  const p = await page(GREYED);
+  const lines = await p.find('Place order button');
+  expect(lines[0] === '- button "Place order" [disabled] (can\'t be clicked now)', lines.join('\n'));
+  p.close();
+});
+
+await test('so do the interactive and visible_only outlines, and only what is on screen', async () => {
+  const p = await page(GREYED);
+  const inter = await p.read({ filter: 'interactive' });
+  expect(/button "Place order" \[disabled\]: \(can't be clicked now\)/.test(inter) && /button "Far below"/.test(inter), inter);
+  expect(!/Styled elsewhere/.test(inter), `a control without a size (hidden behind a styled one) is listed: ${inter}`);
+  const vis = await p.read({ visible_only: true });
+  expect(/button "Place order" \[disabled\]/.test(vis) && !/Far below/.test(vis), vis);
+  const both = await p.read({ filter: 'interactive', visible_only: true });
+  expect(/button "Back" \[ref=/.test(both) && /button "Place order"/.test(both) && !/Far below/.test(both), both);
+  expect(![inter, vis, both].some(y => /box=/.test(y)), 'boxes are printed');
+  p.close();
+});
+
+// ---------- finding words in Chinese and Japanese ----------
+
+await test('find sees a two-character word inside a Chinese or Japanese label', async () => {
+  const p = await page('<button>返回</button><button>取消</button><button>提交订单</button><button>注文確定</button>');
+  expect(/提交订单/.test((await p.find('提交 button'))[0]), (await p.find('提交 button')).join('\n'));
+  expect(/注文確定/.test((await p.find('確定'))[0] || ''), 'nothing for 確定');
+  p.close();
+  const q = await page('<button>Notify</button><button>Go</button>');
+  expect((await q.find('if zzz')).length === 0, 'two Latin letters inside a word count as a match');
+  q.close();
+});
+
 finish();
