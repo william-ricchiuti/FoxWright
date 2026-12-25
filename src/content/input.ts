@@ -98,14 +98,14 @@ export function describe(el: Element | null): string {
   return `<${tag}${id}${role ? ` role=${role}` : ''}>${label ? ` "${label}"` : ''}`;
 }
 
-const TEXT_INPUT_TYPES = new Set(['text', 'search', 'email', 'url', 'tel', 'password', 'number', '']);
+const TEXT_INPUT_TYPES = new Set(['text', 'search', 'email', 'url', 'tel', 'password', 'number']);
 
 function isTextField(el: Element | null): el is HTMLInputElement | HTMLTextAreaElement {
   if (!el)
     return false;
   if (el instanceof HTMLTextAreaElement)
     return true;
-  return el instanceof HTMLInputElement && TEXT_INPUT_TYPES.has((el.getAttribute('type') || '').toLowerCase());
+  return el instanceof HTMLInputElement && TEXT_INPUT_TYPES.has(el.type); // (a type the browser doesn't know, like "phone", reads as "text")
 }
 
 function isContentEditable(el: Element | null): el is HTMLElement & { isContentEditable: true } {
@@ -1148,7 +1148,7 @@ function pressOne(combo: string): string | null {
 }
 
 function focusedFrameForward(): Forward | null {
-  const a = document.activeElement;
+  const a = deepActiveElement(); // (an iframe can sit inside a web component)
   if (a && (a.tagName === 'IFRAME' || a.tagName === 'FRAME')) {
     const frameId = frameIdOf(a);
     if (frameId >= 0)
@@ -1774,8 +1774,11 @@ export function uploadFiles(args: { ref?: string; x?: number; y?: number; files:
   // Drop zone
   const r = el.getBoundingClientRect();
   const cx = r.left + r.width / 2, cy = r.top + r.height / 2;
+  let taken = false; // a drop zone cancels these events, or the browser would open the file itself
   for (const type of ['dragenter', 'dragover', 'drop'])
-    el.dispatchEvent(new DragEvent(type, { ...mouseInit(cx, cy, NO_MODS, 0, 0, 0), dataTransfer: dt }));
+    taken = !el.dispatchEvent(new DragEvent(type, { ...mouseInit(cx, cy, NO_MODS, 0, 0, 0), dataTransfer: dt })) || taken;
+  if (!taken)
+    throw new Error(`${describe(el)} is not a file input and did not react to files dropped on it, so most likely nothing was attached. Check the page, then look for the page's file input (find: "file") and use its ref; it may only appear after a click on the button.`);
   return { target: describe(el), files: args.files.map(f => f.name), notes: ['No <input type=file> found there, so the files were dropped onto the element as a drag-and-drop.'] };
 }
 

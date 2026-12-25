@@ -204,6 +204,22 @@ await test('punctuation carries the key codes that "numbers only" filters look f
   expect(page.shown('t') === `/?-=;'\\+(5`, page.shown('t'));
 });
 
+await test('a field with a type that browsers do not know takes text', async () => {
+  const page = await fakePage('<input id=p type=phone data-box="0,0,80,20">');
+  page.focus('p');
+  const { result } = await page.send('type', { text: '555' });
+  expect(page.shown('p') === '555' && !result.notes.length, JSON.stringify(result));
+});
+
+await test('typing goes on in the iframe that has focus, also inside a web component', async () => {
+  const page = await fakePage('<div id=host></div>');
+  page.el('host').attachShadow({ mode: 'open' }).innerHTML = '<iframe tabindex=0></iframe>';
+  page.w.browser.runtime.getFrameId = e => (e.tagName === 'IFRAME' ? 7 : -1);
+  page.el('host').shadowRoot.querySelector('iframe').focus();
+  for (const cmd of ['type', 'key'])
+    expect((await page.send(cmd, { text: 'x' })).result.forward?.frameId === 7, cmd);
+});
+
 // ---------- keys ----------
 
 /** Press `text` in a field that holds "abc def", caret at `at`; the field's text and the keydown events. */

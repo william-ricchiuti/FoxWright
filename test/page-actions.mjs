@@ -314,6 +314,17 @@ await test('a dropdown that is already open is not closed', async () => {
   expect(log.join() === 'o0 click', JSON.stringify(result));
 });
 
+await test('files for a button that takes none: an error, not "attached"', async () => {
+  const page = await fakePage('<button id=b data-box="0,0,80,20">Attach files</button><div id=zone data-box="0,20,80,20">Drop here</div>');
+  page.w.File = class { constructor(_, name) { this.name = name; } };
+  page.w.DataTransfer = class { constructor() { this.files = []; this.items = { add: f => this.files.push(f) }; } };
+  page.el('zone').addEventListener('drop', e => e.preventDefault());
+  const files = [{ name: 'a.pdf', type: '', base64: 'YQ==' }];
+  const no = await page.send('upload', { ref: 'b', files }), yes = await page.send('upload', { ref: 'zone', files });
+  expect(!no.ok && /most likely nothing was attached/.test(no.error), JSON.stringify(no));
+  expect(yes.ok && /dropped onto/.test(yes.result.notes.join()), JSON.stringify(yes));
+});
+
 // ---------- keys and hovering ----------
 
 await test('Space presses a focused button and ticks a checkbox, once, and scrolls elsewhere', async () => {
