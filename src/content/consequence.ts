@@ -192,6 +192,13 @@ export function enterConsequence(el: Element | null, origin: string, key: 'Enter
   return clickConsequence(el, origin);
 }
 
+const MODIFIER_PLUS = /(?<![^\s+])(ctrl|control|shift|alt|option|opt|cmd|command|meta|super|win|windows)\s*\+\s*/gi;
+/** "ctrl + a  Tab" -> ["ctrl+a", "Tab"]; a single space means the space bar. */
+export function keyCombos(text: unknown): string[] {
+  const t = String(text ?? '');
+  return t === ' ' ? ['space'] : t.replace(MODIFIER_PLUS, '$1+').trim().split(/\s+/).filter(Boolean);
+}
+
 const COMMAND = /^(ctrl|control|cmd|command|meta|super|win)$/i;
 /** "ctrl+shift+Enter" -> its key and modifiers ("+" alone is the plus key). */
 function parseCombo(c: string): { key: string; mods: Mods } {
@@ -203,7 +210,7 @@ function parseCombo(c: string): { key: string; mods: Mods } {
 const isEnter = (k: string) => /^(enter|return|numpadenter)$/i.test(k);
 const isSpace = (k: string) => /^(space|spacebar| )$/i.test(k);
 const isTab = (k: string) => /^tab$/i.test(k);
-const isArrow = (k: string) => /^(up|down|left|right|arrowup|arrowdown|arrowleft|arrowright|home|end|pageup|pagedown|page_up|page_down)$/i.test(k);
+const isArrow = (k: string) => /^(up|down|left|right|arrowup|arrowdown|arrowleft|arrowright|home|end|pageup|pagedown|page_up|page_down|pgup|pgdn|pgdown)$/i.test(k);
 
 /** Do the arrow keys move a highlight here (menus, lists, tabs, combo boxes), rather than a text cursor or the page? */
 function arrowsMoveHere(el: Element | null): boolean {
@@ -220,7 +227,12 @@ function arrowsMoveHere(el: Element | null): boolean {
  * can't know what will be activated: ask.
  */
 export function keysConsequence(text: string, repeat: number, focused: Element | null, origin: string): Consequence | null {
-  const combos = String(text || '').trim().split(/\s+/).filter(Boolean);
+  // Trusted input reads "shift + Enter" as three presses, the last one a plain Enter: judge that too.
+  const apart = String(text || '').trim().split(/\s+/).filter(Boolean), combos = keyCombos(text);
+  return combosConsequence(combos, repeat, focused, origin) || (apart.length > combos.length ? combosConsequence(apart, repeat, focused, origin) : null);
+}
+
+function combosConsequence(combos: string[], repeat: number, focused: Element | null, origin: string): Consequence | null {
   let moved = false;
   const reps = Math.min(Math.max(1, repeat || 1), 2); // a second round sees what the first one moved
   for (let r = 0; r < reps; r++) {

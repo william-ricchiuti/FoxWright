@@ -10,7 +10,7 @@
 import { resolveRef, getRefPrefix } from './snapshot';
 import { isFoxwrightUi } from './overlay';
 import { isSecretInput } from './secrets';
-import { looksLikeComposer } from './consequence';
+import { looksLikeComposer, keyCombos } from './consequence';
 import { uiBaseline, uiSettle, uiNotes, rememberBaseline, lastUiAction, waitForEditableFocus } from './wait';
 
 declare const browser: any;
@@ -643,9 +643,10 @@ const KEYS: Record<string, [string, number]> = {
   ArrowUp: ['ArrowUp', 38], ArrowDown: ['ArrowDown', 40], ArrowLeft: ['ArrowLeft', 37], ArrowRight: ['ArrowRight', 39],
   Home: ['Home', 36], End: ['End', 35], PageUp: ['PageUp', 33], PageDown: ['PageDown', 34], ' ': ['Space', 32],
   Insert: ['Insert', 45], Shift: ['ShiftLeft', 16], Control: ['ControlLeft', 17], Alt: ['AltLeft', 18], Meta: ['MetaLeft', 91],
-  CapsLock: ['CapsLock', 20], ContextMenu: ['ContextMenu', 93],
+  CapsLock: ['CapsLock', 20], ContextMenu: ['ContextMenu', 93], NumLock: ['NumLock', 144], ScrollLock: ['ScrollLock', 145],
+  Pause: ['Pause', 19], PrintScreen: ['PrintScreen', 44], Clear: ['NumpadClear', 12], Help: ['Help', 6], AltGraph: ['AltRight', 225],
 };
-for (let i = 1; i <= 12; i++) KEYS['F' + i] = ['F' + i, 111 + i];
+for (let i = 1; i <= 24; i++) KEYS['F' + i] = ['F' + i, 111 + i];
 
 // Punctuation on a US keyboard, unshifted and shifted: Firefox's own key codes (dom/webidl/KeyEvent.webidl),
 // where - = and ; differ from other browsers. Pages filter by them ("only digits and a dot").
@@ -665,19 +666,36 @@ const KEY_ALIASES: Record<string, string> = {
   enter: 'Enter', return: 'Enter', tab: 'Tab', escape: 'Escape', esc: 'Escape', backspace: 'Backspace', delete: 'Delete', del: 'Delete',
   up: 'ArrowUp', down: 'ArrowDown', left: 'ArrowLeft', right: 'ArrowRight', arrowup: 'ArrowUp', arrowdown: 'ArrowDown', arrowleft: 'ArrowLeft', arrowright: 'ArrowRight',
   home: 'Home', end: 'End', pageup: 'PageUp', pagedown: 'PageDown', page_up: 'PageUp', page_down: 'PageDown', space: ' ', spacebar: ' ', insert: 'Insert',
-  shift: 'Shift', ctrl: 'Control', control: 'Control', alt: 'Alt', option: 'Alt', cmd: 'Meta', meta: 'Meta', command: 'Meta', super: 'Meta', win: 'Meta',
-  capslock: 'CapsLock', menu: 'ContextMenu',
+  shift: 'Shift', ctrl: 'Control', control: 'Control', alt: 'Alt', option: 'Alt', cmd: 'Meta', meta: 'Meta', command: 'Meta', super: 'Meta', win: 'Meta', windows: 'Meta', opt: 'Alt',
+  menu: 'ContextMenu', numpadenter: 'Enter', pgup: 'PageUp', pgdn: 'PageDown', pgdown: 'PageDown', plus: '+',
 };
+for (const k of Object.keys(KEYS))
+  KEY_ALIASES[k.toLowerCase()] ??= k;
 
 export function normalizeKey(k: string): string {
-  if (k.length === 1)
+  if (Array.from(k).length === 1)
     return k;
-  const a = KEY_ALIASES[k.toLowerCase()];
-  if (a)
-    return a;
-  if (/^f\d{1,2}$/i.test(k))
-    return k.toUpperCase();
-  return k;
+  if (Object.hasOwn(KEY_ALIASES, k.toLowerCase()))
+    return KEY_ALIASES[k.toLowerCase()];
+  if (/^(Media|Audio|Browser|Launch)[A-Z]\w*$/.test(k)) // a page may listen for a keyboard's media keys
+    return k;
+  throw new Error(`Unknown key ${JSON.stringify(k.slice(0, 40))}, so nothing was pressed. Use names like Enter, Tab, Escape, PageDown, ArrowLeft or F5, or a single character, joined with "+" ("ctrl+a") and separated by spaces. To enter text, use the type action.`);
+}
+
+/** The keys of one combo: "ctrl+shift+a", or "+" and "ctrl++" for the plus key. */
+function comboParts(combo: string): string[] {
+  const parts = combo.split('+').filter(p => p !== '');
+  return combo === '+' || combo.endsWith('++') ? [...parts, '+'] : parts;
+}
+
+/** The key presses that `text` asks for. Throws on a name that isn't a key, before anything is pressed. */
+export function checkKeys(text: string): string[] {
+  const combos = keyCombos(text);
+  if (!combos.length)
+    throw new Error('No key was given, so nothing was pressed. Example: "Enter" or "ctrl+a".');
+  for (const c of combos)
+    comboParts(c).forEach(normalizeKey);
+  return combos;
 }
 
 function keyInfo(key: string): { code: string; keyCode: number } {
@@ -853,7 +871,8 @@ const SPACE_PRESSES = 'button, summary, input[type=button], input[type=submit], 
 function defaultAction(key: string, mods: Mods, target: Element | null): string | null {
   const primary = isMac ? mods.meta : mods.ctrl;
   const t = target as HTMLElement | null;
-  if (primary && key.toLowerCase() === 'a' && !mods.alt) {
+  // Both ctrl+a and cmd+a: the agent doesn't know which computer this is.
+  if ((mods.ctrl || mods.meta) && key.toLowerCase() === 'a' && !mods.alt) {
     if (isTextField(t))
       t.select();
     else
@@ -870,6 +889,12 @@ function defaultAction(key: string, mods: Mods, target: Element | null): string 
   }
   if (modifiedCaretKey(key, mods, t))
     return null;
+  if ((key === 'Backspace' || key === 'Delete') && (mods.ctrl || mods.alt || mods.meta) && !mods.shift && t && isEditable(t)) {
+    // Deletes as far as the arrow key with the same modifier would move: a word, or to the line's start.
+    if (isTextField(t) ? t.selectionStart === t.selectionEnd : document.getSelection()?.isCollapsed)
+      modifiedCaretKey(key === 'Backspace' ? 'ArrowLeft' : 'ArrowRight', { ...mods, shift: true }, t);
+    return defaultAction(key, NO_MODS, t);
+  }
   if (mods.ctrl || mods.meta || mods.alt) {
     return null;
   }
@@ -1021,9 +1046,7 @@ function defaultAction(key: string, mods: Mods, target: Element | null): string 
 
 function pressOne(combo: string): string | null {
   // combo like "ctrl+shift+a" or "Enter"
-  const parts = combo.split('+').filter(p => p !== '');
-  if (combo.endsWith('++'))
-    parts.push('+');
+  const parts = comboParts(combo);
   const mods = { ...NO_MODS };
   const modKeys: string[] = [];
   let key = '';
@@ -1121,7 +1144,7 @@ export async function pressKeys(args: { text: string; repeat?: number }, onContr
   const fwd = focusedFrameForward();
   if (fwd)
     return fwd;
-  const combos = args.text.trim().split(/\s+/).filter(Boolean);
+  const combos = checkKeys(args.text);
   const repeat = Math.max(1, Math.min(100, args.repeat || 1));
   const notes: string[] = [];
   const base = uiBaseline(deepActiveElement());
@@ -1140,7 +1163,7 @@ export async function pressKeys(args: { text: string; repeat?: number }, onContr
   }
   const a = deepActiveElement();
   // Only these keys load pages by default (submit, activate a link/button, history, reload).
-  const mayNavigate = combos.some(c => /^(enter|return|space|\s|f5)$|^(alt|meta|cmd)\+(left|right|arrowleft|arrowright|\[|\])$|^(ctrl|cmd|meta)\+r$/i.test(c)) ? undefined : false;
+  const mayNavigate = combos.some(c => /^(enter|return|numpadenter|space|\s|f5)$|^(alt|meta|cmd)\+(left|right|arrowleft|arrowright|\[|\])$|^(ctrl|cmd|meta)\+r$/i.test(c)) ? undefined : false;
   // Tab/arrow navigation moves focus all the time; only popups opening or closing are news here.
   notes.push(...uiNotes(base).filter(n => !n.startsWith('Focus is now')));
   return { focused: describe(a), value: valueOf(a), notes, mayNavigate };

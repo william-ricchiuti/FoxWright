@@ -204,4 +204,55 @@ await test('punctuation carries the key codes that "numbers only" filters look f
   expect(page.shown('t') === `/?-=;'\\+(5`, page.shown('t'));
 });
 
+// ---------- keys ----------
+
+/** Press `text` in a field that holds "abc def", caret at `at`; the field's text and the keydown events. */
+async function press(text, at = 7) {
+  const page = await fakePage('<input id=a value="abc def" data-box="0,0,80,20">'), keys = [];
+  page.w.Element.prototype.scrollBy = () => {};
+  page.focus('a');
+  page.el('a').setSelectionRange(at, at);
+  page.el('a').addEventListener('keydown', e => keys.push(e.key));
+  const r = await page.send('key', { text });
+  return { v: page.shown('a'), keys: keys.join(' '), error: r.error || '', el: page.el('a') };
+}
+
+await test('a key name that does not exist is refused by name, before anything is pressed', async () => {
+  for (const [text, name] of [['Tab,', 'Tab,'], ['ctrl-a', 'ctrl-a'], ['x Hello', 'Hello'], ['F99', 'F99'], ['constructor', 'constructor']]) {
+    const r = await press(text);
+    expect(r.error.includes(`Unknown key "${name}"`) && !r.keys && r.v === 'abc def', `${text}: ${JSON.stringify(r)}`);
+  }
+  expect(/No key was given/.test((await press('')).error), 'no keys at all');
+});
+
+await test('usual ways to write keys all work', async () => {
+  for (const [text, keys] of [['PgDn', 'PageDown'], ['pgup', 'PageUp'], ['PAGEDOWN', 'PageDown'], ['Esc', 'Escape'], ['ctrl + shift + k', 'Control Shift K'], ['cmd+ k', 'Meta k'], ['F13 f5', 'F13 F5'], ['MediaPlayPause', 'MediaPlayPause'], ['ctrl++', 'Control +'], ['NumpadEnter', 'Enter'], ['windows', 'Meta'], ['x y', 'x y']]) {
+    const r = await press(text);
+    expect(!r.error && r.keys === keys, `${text}: ${JSON.stringify([r.keys, r.error])}`);
+  }
+  expect((await press('+')).v === 'abc def+' && (await press(' ')).v === 'abc def ', 'plus or space');
+});
+
+await test('ctrl+a and cmd+a both select all, on every system', async () => {
+  for (const text of ['ctrl+a Backspace', 'cmd+a Backspace', 'ctrl + a Backspace'])
+    expect((await press(text)).v === '', `${text}: ${(await press(text)).v}`);
+});
+
+await test('ctrl or alt with Backspace or Delete takes a word', async () => {
+  for (const [text, at, v] of [['ctrl+Backspace', 7, 'abc '], ['alt+Backspace', 7, 'abc '], ['cmd+Backspace', 6, 'f'], ['ctrl+Delete', 0, 'def'], ['alt+Delete', 0, ' def'], ['ctrl+Backspace', 0, 'abc def']]) {
+    const r = await press(text, at);
+    expect(r.v === v, `${text} at ${at}: ${JSON.stringify(r.v)}`);
+  }
+});
+
+await test('"shift + Enter" in a chat box asks: trusted input presses a plain Enter for it', async () => {
+  const page = await fakePage('<textarea id=t placeholder="Message #general" data-box="0,0,80,20"></textarea><textarea id=n data-box="0,20,80,20"></textarea>');
+  const asks = async (id, text) => {
+    page.focus(id);
+    return !!(await page.send('focusInfo', { guard: { action: 'key', text } })).result.conseq;
+  };
+  expect(await asks('t', 'shift + Enter') && !await asks('t', 'shift+Enter'), 'chat box');
+  expect(await asks('n', 'ctrl + Enter') && !await asks('n', 'Enter'), 'notes');
+});
+
 finish();

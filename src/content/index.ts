@@ -226,7 +226,7 @@ const handlers: Record<string, (args: any) => any> = {
   hover: (a) => input.hover(a),
   type: (a) => input.typeText(a, () => guardFocused(a, 'type')),
   // On a read-only site, reading keys may not reach a form control that focus moves to part-way.
-  key: (a) => guardFocused(a, 'key') || input.pressKeys(a, a.readOnlyKeys ? () => isControl(input.deepActiveElement()) : undefined),
+  key: (a) => input.checkKeys(a.text) && guardFocused(a, 'key') || input.pressKeys(a, a.readOnlyKeys ? () => isControl(input.deepActiveElement()) : undefined),
   scroll: (a) => input.scroll(a),
   scrollTo: (a) => input.scrollTo(a),
   drag: (a) => input.drag(a),
