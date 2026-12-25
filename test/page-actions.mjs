@@ -71,6 +71,63 @@ await test('a double click still sends two clicks and a dblclick', async () => {
   expect(log.join() === 'd click,d click,d dblclick', log.join());
 });
 
+// ---------- scrolling ----------
+
+/** Give an element content larger than its box, and make scrollBy move it as far as that goes. */
+function scrolls(e, { w = 100, h = 100, contentW = w, contentH = h }) {
+  Object.defineProperties(e, Object.fromEntries(Object.entries({ clientWidth: w, clientHeight: h, scrollWidth: contentW, scrollHeight: contentH }).map(([k, value]) => [k, { value }])));
+  e.scrollBy = (a, b) => {
+    const [dx, dy] = typeof a === 'object' ? [a.left, a.top] : [a, b];
+    e.scrollLeft = Math.max(0, Math.min(contentW - w, e.scrollLeft + dx));
+    e.scrollTop = Math.max(0, Math.min(contentH - h, e.scrollTop + dy));
+  };
+}
+const TABLE = '<div id=t tabindex=0 style="overflow-x:auto;overflow-y:auto" data-box="0,0,900,400">wide</div>';
+async function scrollPage(html) {
+  const page = await fakePage(html);
+  page.root = page.d.documentElement;
+  Object.defineProperty(page.d, 'scrollingElement', { value: page.root });
+  scrolls(page.root, { h: 700, contentH: 5000 });
+  return page;
+}
+
+await test('scrolling down over a wide table scrolls the page, sideways the table', async () => {
+  const page = await scrollPage(TABLE);
+  scrolls(page.el('t'), { w: 900, h: 400, contentW: 3000 });
+  const down = (await page.send('scroll', { x: 50, y: 50, direction: 'down' })).result;
+  expect(page.root.scrollTop === 300 && down.target === 'page' && !down.notes.length, JSON.stringify(down));
+  await page.send('scroll', { x: 50, y: 50, direction: 'right' });
+  expect(page.el('t').scrollLeft === 300, `${page.el('t').scrollLeft}`);
+  page.focus('t');
+  await page.send('key', { text: 'PageDown' });
+  expect(page.root.scrollTop > 800, `PageDown: ${page.root.scrollTop}`);
+});
+
+await test('a list at its end passes the scrolling on to the page, unless its CSS keeps it', async () => {
+  const page = await scrollPage(TABLE);
+  scrolls(page.el('t'), { h: 400, contentH: 500 });
+  const down = async () => (await page.send('scroll', { x: 50, y: 50, direction: 'down', amount: 1 })).result;
+  await down();
+  expect(page.el('t').scrollTop === 100 && page.root.scrollTop === 0, 'the list did not scroll first');
+  expect((await down()).target === 'page' && page.root.scrollTop === 100, `page at ${page.root.scrollTop}`);
+  const own = page.w.getComputedStyle;
+  page.w.getComputedStyle = e => (e.id === 't' ? { overflowX: 'auto', overflowY: 'auto', overscrollBehaviorY: 'contain' } : own.call(page.w, e));
+  const r = await down();
+  expect(page.root.scrollTop === 100 && /already at the edge/.test(r.notes.join()), JSON.stringify(r));
+});
+
+await test('a page whose <body> is what scrolls', async () => {
+  const page = await scrollPage('<p id=p data-box="0,0,80,20">x</p>');
+  page.d.body.style.overflowY = 'auto';
+  page.root.style.overflowY = 'visible'; // <body>'s overflow then goes to the page
+  scrolls(page.d.body, { h: 700, contentH: 3000 });
+  await page.send('scroll', { x: 5, y: 5, direction: 'down' });
+  expect(page.d.body.scrollTop === 0 && page.root.scrollTop === 300, `${page.d.body.scrollTop}, ${page.root.scrollTop}`);
+  page.root.style.overflowY = 'hidden';
+  await page.send('scroll', { x: 5, y: 5, direction: 'down' });
+  expect(page.d.body.scrollTop === 300 && page.root.scrollTop === 300, `${page.d.body.scrollTop}, ${page.root.scrollTop}`);
+});
+
 // ---------- Stop ----------
 
 const COMBO = `<input id=c role=combobox aria-controls=list data-box="0,0,200,20"><ul id=list role=listbox></ul>`;

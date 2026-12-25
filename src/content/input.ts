@@ -703,15 +703,20 @@ function tabbables(): HTMLElement[] {
   return [...positive, ...zero];
 }
 
-function scrollTargetFor(el: Element | null): Element {
-  let e: Element | null = el;
-  while (e && e !== document.body && e !== document.documentElement) {
+/** What can scroll under `el` along one axis, nearest first; the page itself comes last. */
+function scrollersFor(el: Element | null, vertical: boolean): Element[] {
+  const page = document.scrollingElement || document.documentElement;
+  const out: Element[] = [];
+  for (let e = el; e && e !== page && e !== document.documentElement; e = e.parentElement || ((e.getRootNode() as ShadowRoot).host ?? null)) {
+    // <body>'s overflow belongs to the page as a whole, unless <html> has one of its own.
+    if (e === document.body && getComputedStyle(document.documentElement).overflowY === 'visible')
+      break;
     const cs = getComputedStyle(e);
-    if (/(auto|scroll|overlay)/.test(cs.overflowY + cs.overflowX) && (e.scrollHeight > e.clientHeight + 1 || e.scrollWidth > e.clientWidth + 1))
-      return e;
-    e = e.parentElement || ((e.getRootNode() as ShadowRoot).host ?? null);
+    // One axis at a time: a wide table has overflow-y "auto" too, but nothing to scroll that way.
+    if (vertical ? /(auto|scroll|overlay)/.test(cs.overflowY) && e.scrollHeight > e.clientHeight + 1 : /(auto|scroll|overlay)/.test(cs.overflowX) && e.scrollWidth > e.clientWidth + 1)
+      out.push(e);
   }
-  return document.scrollingElement || document.documentElement;
+  return [...out, page];
 }
 
 function implicitSubmit(field: HTMLElement): string {
@@ -961,7 +966,7 @@ function defaultAction(key: string, mods: Mods, target: Element | null): string 
         return null;
       }
       {
-        const s = scrollTargetFor(t);
+        const s = scrollersFor(t, key !== 'ArrowLeft' && key !== 'ArrowRight')[0];
         const dy = key === 'ArrowDown' ? 40 : key === 'ArrowUp' ? -40 : 0;
         const dx = key === 'ArrowRight' ? 40 : key === 'ArrowLeft' ? -40 : 0;
         if (key === 'Home')
@@ -974,7 +979,7 @@ function defaultAction(key: string, mods: Mods, target: Element | null): string 
       return null;
     case 'PageUp':
     case 'PageDown': {
-      const s = scrollTargetFor(t);
+      const s = scrollersFor(t, true)[0];
       s.scrollBy(0, (key === 'PageDown' ? 1 : -1) * Math.max(40, s.clientHeight * 0.85));
       return null;
     }
@@ -1227,11 +1232,19 @@ export function scroll(args: { x?: number; y?: number; ref?: string; direction: 
   const dy = args.direction === 'up' ? -px : args.direction === 'down' ? px : 0;
   const t = target || document.body;
   const wheelOk = t.dispatchEvent(new WheelEvent('wheel', { ...mouseInit(x, y, NO_MODS, 0, 0, 0), deltaX: dx, deltaY: dy, deltaMode: 0 }));
-  const s = scrollTargetFor(t);
-  const before = [s.scrollLeft, s.scrollTop];
-  if (wheelOk)
-    s.scrollBy({ left: dx, top: dy, behavior: 'instant' as ScrollBehavior });
-  const moved = s.scrollLeft !== before[0] || s.scrollTop !== before[1];
+  // Like a browser: what is at its edge passes the wheel on to what it sits in, unless its CSS says not to.
+  const scrollers = scrollersFor(t, dy !== 0);
+  let s = scrollers[0], moved = false;
+  for (const e of wheelOk ? scrollers : []) {
+    const before = [e.scrollLeft, e.scrollTop];
+    e.scrollBy({ left: dx, top: dy, behavior: 'instant' as ScrollBehavior });
+    moved = e.scrollLeft !== before[0] || e.scrollTop !== before[1];
+    const cs = getComputedStyle(e);
+    if (moved || /contain|none/.test(dy ? cs.overscrollBehaviorY : cs.overscrollBehaviorX)) {
+      s = e;
+      break;
+    }
+  }
   const notes: string[] = [];
   if (!wheelOk)
     notes.push('The page handled the wheel event itself (it called preventDefault), so no native scroll was applied.');
