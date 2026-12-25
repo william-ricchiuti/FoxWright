@@ -17,6 +17,7 @@ export class HelperClient {
     this.browserName = browserName || null;
     this.socket = null;
     this.connecting = null;
+    this.epoch = 0; // counts switches (use()): a connection begun before the last one leads to the wrong browser
     this.pending = new Map();
     this.nextId = 1;
     this.listeners = new Set();
@@ -50,6 +51,12 @@ export class HelperClient {
       if (!target)
         return Promise.reject(new Error(`The Firefox you selected${this.browserName ? ` ("${this.browserName}")` : ''} isn't connected to Foxwright right now. Ask the user to open it, or call list_connected_browsers and select another.`));
     }
+    const epoch = this.epoch;
+    // After a switch, this.connecting is the new browser's attempt: the old one must not clear it.
+    const over = () => {
+      if (epoch === this.epoch)
+        this.connecting = null;
+    };
     this.connecting = new Promise((resolve, reject) => {
       const s = net.connect(target);
       const lines = lineSplitter();
@@ -61,7 +68,7 @@ export class HelperClient {
           return;
         settled = true;
         clearTimeout(timer);
-        this.connecting = null;
+        over();
         s.destroy();
         reject(Object.assign(new Error(msg), { code: 'EAUTH' }));
       };
@@ -69,6 +76,9 @@ export class HelperClient {
       const timer = setTimeout(() => handshakeFailed(OLD_HELPER_MSG), 4000);
       s.setEncoding('utf8');
       const ready = () => {
+        // The call that waited for this connection was meant for the old browser: its tab ids mean nothing in the new one.
+        if (epoch !== this.epoch)
+          return handshakeFailed('Foxwright switched to another Firefox while this call was connecting. Try again.');
         settled = true;
         opened = true;
         clearTimeout(timer);
@@ -171,7 +181,7 @@ export class HelperClient {
         if (settled)
           return; // a failed handshake already reported this socket
         settled = true;
-        this.connecting = null;
+        over();
         reject(notRunning(err));
       };
       s.on('error', fail);
@@ -235,6 +245,8 @@ export class HelperClient {
     this.path = path || null;
     this.browserId = browserId || null;
     this.browserName = browserName || null;
+    this.epoch++; // drops a connection to the old browser that is still being made (see connect())
+    this.connecting = null;
     this.close();
   }
 
