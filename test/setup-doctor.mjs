@@ -60,9 +60,12 @@ function sandbox() {
   const launcher = path.join(home, '.foxwright', 'foxwright-host');
   return { home, bin, env, run, nmDir, launcher };
 }
-/** Run the launcher like Firefox does, with stdin closed so the helper exits at once. */
+/**
+ * Run the launcher like Firefox does, with a stdin that closes after half a second: the helper then
+ * exits. (Closed from the start, it can exit before its first log line has reached the file.)
+ */
 function runLauncher(sb, extra = {}) {
-  const r = spawnSync(sb.launcher, ['/x/foxwright.json', 'kitsune@william-ricchiuti.com'], { env: { ...sb.env, ...extra }, input: '', encoding: 'utf8', timeout: 30000 });
+  const r = spawnSync('/bin/sh', ['-c', 'sleep 0.5 | "$0" "$@"', sb.launcher, '/x/foxwright.json', 'kitsune@william-ricchiuti.com'], { env: { ...sb.env, ...extra }, encoding: 'utf8', timeout: 30000 });
   return { code: r.status, err: r.stderr || '', log: fs.existsSync(path.join(sb.home, '.foxwright/helper.log')) ? fs.readFileSync(path.join(sb.home, '.foxwright/helper.log'), 'utf8') : '' };
 }
 function writeProfile(home, { ext }) {
