@@ -373,6 +373,9 @@ await test('an unknown argument that may name the tab, target or value of an act
     ['computer', { tabId: 1, tab_id: 7, action: 'left_click', ref: 'e1' }, /"tab_id" and "tabId" mean the same/],
     ['navigate', { tabId: 1, url: 'https://a.test', new_tab: true }, /tabs_create_mcp/],
     ['browser_batch', { tabId: 1, actions: [{ tool: 'form_input', args: { ref: 'e1', value: 'a', selector: '#x' } }] }, /Did you mean "ref"/],
+    ['browser_batch', { tabId: 1, actions: [{ tool: 'computer', args: { action: 'left_click', ref: 'e1' }, target_tab: 7 }] }, /Did you mean "tabId"/],
+    ['computer', { tabId: 1, action: 'left_click', ref: 'e1', element: 'e2' }, /no argument "element"/],
+    ['computer', { tabId: 1, action: 'left_click', ref: 'e1', element: '#save' }, /no argument "element"/],
   ]) {
     const r = await reaches(name, args);
     expect(r.isError && r.count === 0 && /Nothing was done/.test(r.text) && says.test(r.text), `${name} ${JSON.stringify(args)} (${r.count} sent): ${r.text}`);
@@ -380,7 +383,7 @@ await test('an unknown argument that may name the tab, target or value of an act
 });
 
 await test('other unknown arguments, and any on a tool that only reads, are named in the result', async () => {
-  for (const [name, args] of [['computer', { tabId: 1, action: 'screenshot', save_to_disk: true }], ['computer', { tabId: 1, action: 'left_click', ref: 'e1', element_description: 'Save' }], ['read_page', { tabId: 1, selector: '#x' }], ['find', { tabId: 1, query: 'x', limit: 5 }]]) {
+  for (const [name, args] of [['computer', { tabId: 1, action: 'screenshot', save_to_disk: true }], ['computer', { tabId: 1, action: 'left_click', ref: 'e1', element_description: 'Save' }], ['computer', { tabId: 1, action: 'left_click', ref: 'e1', element: 'Save button' }], ['computer', { tabId: 1, action: 'left_click', ref: 'e1', button: 'left' }], ['navigate', { tabId: 1, url: 'https://a.test', newTab: false }], ['form_input', { tabId: 1, ref: 'e1', value: 'x', selector: '' }], ['read_page', { tabId: 1, selector: '#x' }], ['find', { tabId: 1, query: 'x', limit: 5 }]]) {
     const r = await reaches(name, args);
     expect(!r.isError && new RegExp(`${name} ignored an argument it doesn't have: "${Object.keys(args).at(-1)}"`).test(r.text), `${name} ${JSON.stringify(args)}: ${r.text}`);
   }

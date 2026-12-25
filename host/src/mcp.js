@@ -706,6 +706,13 @@ const words = k => k.replace(/([a-z])([A-Z])/g, '$1_$2').toLowerCase().split(/[^
 /** Whether this unknown argument may say what to act on or with (a description or a reason doesn't). */
 const saysWhatOrWhere = (k, near) => !/desc|reason|summary|comment|explan|thought/i.test(k)
   && (ALONE.test(k) || words(k).some(w => WHAT_OR_WHERE.has(w)) || (!!near && !OTHER_NAMES[plainName(k)] && words(near).some(w => WHAT_OR_WHERE.has(w))));
+/** An argument that changes nothing about what will be done: no value, no new tab, the left button of a left click, a description beside the ref. */
+const saysNothingNew = ({ key, clash }, args) => {
+  const v = args[key], k = plainName(key);
+  return v === '' || (v === false && /^(new|open|in)/.test(k))
+    || (!clash && k === 'button' && v === 'left' && /^(left_|double_|triple_)/.test(args.action || ''))
+    || (!clash && k === 'element' && args.ref !== undefined && typeof v === 'string' && v !== args.ref && !/^(f\d+)?e\d+$/i.test(v) && !/[#.[>=]/.test(v));
+};
 const oneTypo = (a, b) => { // one letter changed, added or missing, or two swapped
   if (a.length > b.length)
     [a, b] = [b, a];
@@ -794,7 +801,7 @@ export async function runMcp() {
     const run = async (raw, extra) => {
       const scope = (extra ? null : callScope.getStore()) || { signal: extra?.signal, pauses: pauseCount };
       const { args, unknown } = fix(raw);
-      const wrong = ACTS.has(name) ? unknown.find(u => u.clash || saysWhatOrWhere(u.key, nearest(u.key))) : undefined;
+      const wrong = ACTS.has(name) ? unknown.find(u => !saysNothingNew(u, args) && (u.clash || saysWhatOrWhere(u.key, nearest(u.key)))) : undefined;
       if (wrong)
         return errorResult(wrong.clash
           ? `Nothing was done: "${wrong.key}" and "${wrong.clash}" mean the same for ${name}, but have different values. Send only "${wrong.clash}".`
@@ -1310,8 +1317,9 @@ Actions:
       }
       if (!handlers[tool] || tool === 'browser_batch')
         return errorResult(`Step ${i + 1}: unknown tool "${tool}".`);
-      // {tool, tabId, ref} with the arguments beside `args`: they count too.
-      const known = Object.fromEntries(Object.entries(beside).filter(([k]) => names[tool].knows(k)));
+      // {tool, tabId, ref} with the arguments beside `args`: they count too, and one the tool
+      // doesn't have is refused as inside `args` (id, name and type may belong to the step itself).
+      const known = Object.fromEntries(Object.entries(beside).filter(([k]) => names[tool].knows(k) || !/^(id|name|type)$/i.test(k)));
       const { args } = names[tool].fix({ ...known, ...(stepArgs && typeof stepArgs === 'object' ? stepArgs : {}) });
       if (args.tabId === undefined && a.tabId != null)
         args.tabId = a.tabId;

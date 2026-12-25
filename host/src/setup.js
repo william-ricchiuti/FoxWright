@@ -1064,7 +1064,7 @@ sometimes days after a helper release (Mozilla reviews each one). An older exten
      ${c.b('Claude Code:')}  ${claudeCodeCmd}
      ${c.b('Codex:')}        ${displayCmd(['codex', 'mcp', 'add', 'foxwright', '--', command, ...args])}
                    then add  tool_timeout_sec = 180  under [mcp_servers.foxwright] in ~/.codex/config.toml
-                   (Codex stops waiting after 60 s; Foxwright's permission window waits 2 minutes)
+                   (older Codex versions stop waiting after 60 s; Foxwright's permission window waits 2 minutes)
      ${c.b('OpenCode:')}     in ~/.config/opencode/opencode.json, inside "mcp":  "foxwright": ${JSON.stringify({ type: 'local', command: [command, ...args], enabled: true })}
      ${c.b('Gemini CLI:')}   ${displayCmd(['gemini', 'mcp', 'add', '--scope', 'user', 'foxwright', command, ...args])}
      ${c.b('VS Code:')}      ${vscode}
