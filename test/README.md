@@ -29,6 +29,8 @@ These tests run a real Firefox (via `web-ext run`, headless by default) with the
 | `upload-refusals.mjs` | Which paths `file_upload` refuses as keys or credentials, and which ordinary files it must not. |
 | `e2e-zoom-number.mjs` | For a real Firefox: grey boxes and coordinates at page zoom 50 % to 200 %, and typing into number fields. CI runs it on Linux (Firefox 152 and latest). |
 | `e2e-stop-and-input.mjs` | For a real Firefox: Stop and cancelled calls during a wait, typing, a drag and `form_input`; dates and disabled fields; an unapproved frame that moves while screenshots are taken; the network list when the tab changes sites; and, with real input, "Ask before sending, buying or deleting" for a space or a drag on a button. Two Firefox starts, `127.0.0.1` and `localhost` only. |
+| `screens.mjs` | The toolbar popup, the permission window, the setup page and the Stop pill (real HTML, CSS and scripts in jsdom): what they say, which button has focus, and when an answer counts. |
+| `e2e-zoom-number.mjs` | For a real Firefox: grey boxes and coordinates at page zoom 50 % to 200 %, and typing into number fields. Written with the fixes after 0.9.1 and not run yet; CI runs it on Linux. |
 | `bidi-connect.mjs` | The real-input (WebDriver BiDi) client against a fake Firefox that allows one session: overlapping connection attempts share one session. No browser needed. |
 | `sandbox-probe.mjs` | Records what happens with a Snap or Flatpak Firefox (does Firefox start the helper, the exact errors). CI runs it, non-blocking. |
 | `bench-actions.mjs` | Median latency of common tool calls. |
