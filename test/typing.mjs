@@ -255,4 +255,39 @@ await test('"shift + Enter" in a chat box asks: trusted input presses a plain En
   expect(await asks('n', 'ctrl + Enter') && !await asks('n', 'Enter'), 'notes');
 });
 
+await test('arrow keys, Home and End move by line in a text area, and over a whole emoji', async () => {
+  const page = await fakePage('<textarea id=t data-box="0,0,80,20"></textarea>'), t = page.el('t');
+  page.focus('t');
+  const go = async (text, at, keys, to = at) => {
+    t.value = text;
+    t.setSelectionRange(at, to);
+    await page.send('key', { text: keys });
+    return t.selectionStart === t.selectionEnd ? t.selectionStart : `${t.selectionStart}-${t.selectionEnd}`;
+  };
+  const three = 'one\ntwo\nthree', bad = [];
+  for (const [text, at, keys, want, to] of [
+    [three, 5, 'End', 7], [three, 5, 'Home', 4], [three, 5, 'Down', 9], [three, 5, 'Up', 1], [three, 13, 'Up', 7], [three, 1, 'Up', 0], [three, 9, 'Down', 13],
+    [three, 3, 'Right', 4], [three, 4, 'Left', 3], ['\na', 0, 'Home', 0], ['hi\u{1F44D}', 4, 'Left', 2], ['\u{1F44D}x', 0, 'Right', 2], ['e\u0301x', 0, 'Right', 2],
+    [three, 1, 'Right', 3, 3], [three, 1, 'Left', 1, 3], [three, 5, 'shift+Down', '5-9'], [three, 5, 'shift+Right shift+Right shift+Left', '5-6'], [three, 5, 'shift+Left shift+Left', '3-5'],
+  ]) {
+    const got = await go(text, at, keys, to);
+    if (got !== want)
+      bad.push(`${JSON.stringify(text)} at ${at}, ${keys}: ${got}, expected ${want}`);
+  }
+  expect(!bad.length, bad.join('\n'));
+});
+
+await test('Up and Down change a number field by its step', async () => {
+  const page = await fakePage('<input id=n type=number value=2 data-box="0,0,80,20"><input id=r type=number value=2 readonly data-box="0,20,80,20">'), log = [];
+  page.w.HTMLInputElement.prototype.stepUp = function () { this.value = String(+this.value + 1); };
+  page.w.HTMLInputElement.prototype.stepDown = function () { this.value = String(+this.value - 1); };
+  page.on('n', 'input change', log);
+  page.focus('n');
+  await page.send('key', { text: 'Up Up Down' });
+  expect(page.shown('n') === '3' && log.length === 6, `${page.shown('n')}; ${log}`);
+  page.focus('r');
+  await page.send('key', { text: 'Up' });
+  expect(page.shown('r') === '2', 'changed a read-only field');
+});
+
 finish();

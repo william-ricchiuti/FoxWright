@@ -818,6 +818,29 @@ function wordStop(v: string, i: number, back: boolean, endOfWord: boolean): numb
   return i;
 }
 
+const lineStart = (v: string, i: number) => (i > 0 ? v.lastIndexOf('\n', i - 1) + 1 : 0);
+const lineEnd = (v: string, i: number) => (v.indexOf('\n', i) < 0 ? v.length : v.indexOf('\n', i));
+
+/** Where an arrow key, Home or End takes the caret from `i`. Lines are those with a line break (not wrapped ones). */
+function caretStop(key: string, v: string, i: number): number {
+  const start = lineStart(v, i), end = lineEnd(v, i);
+  switch (key) {
+    case 'Home':
+      return start;
+    case 'End':
+      return end;
+    // A whole emoji or accented letter at a time; at a line's edge, over the line break.
+    case 'ArrowLeft':
+      return Math.max(0, i - (graphemes(v.slice(Math.max(start, i - 100), i)).pop()?.length ?? 1));
+    case 'ArrowRight':
+      return Math.min(v.length, i + (graphemes(v.slice(i, Math.min(end, i + 100)))[0]?.length ?? 1));
+    case 'ArrowUp':
+      return start === 0 ? 0 : Math.min(lineStart(v, start - 1) + i - start, start - 1);
+    default:
+      return end === v.length ? end : Math.min(end + 1 + i - start, lineEnd(v, end + 1));
+  }
+}
+
 /**
  * Cmd/Alt/Ctrl + arrow keys, Home and End in text: Cmd+Left/Right to the line's start/end, Alt or
  * Ctrl+Left/Right by a word, Cmd+Up/Down and Ctrl+Home/End to the start/end of the text. With Shift
@@ -842,8 +865,7 @@ function modifiedCaretKey(key: string, mods: Mods, t: HTMLElement | null): boole
       if (unit === 'doc')
         to = back ? 0 : v.length;
       else if (unit === 'line') {
-        const nl = back ? v.lastIndexOf('\n', from - 1) : v.indexOf('\n', from);
-        to = back ? nl + 1 : nl < 0 ? v.length : nl;
+        to = back ? lineStart(v, from) : lineEnd(v, from);
       } else
         to = wordStop(v, from, back, mods.alt && !mods.ctrl);
       if (mods.shift)
@@ -999,18 +1021,30 @@ function defaultAction(key: string, mods: Mods, target: Element | null): string 
     case 'ArrowDown':
     case 'Home':
     case 'End':
+      if (t instanceof HTMLInputElement && t.type === 'number' && (key === 'ArrowUp' || key === 'ArrowDown')) {
+        const before = t.value;
+        if (t.readOnly || t.disabled)
+          return null;
+        try {
+          key === 'ArrowUp' ? t.stepUp() : t.stepDown();
+        } catch { // step="any"
+          return `${key} does not change this number field; set it with form_input.`;
+        }
+        if (t.value !== before) {
+          t.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+          t.dispatchEvent(new Event('change', { bubbles: true }));
+        }
+        return null;
+      }
       if (isTextField(t)) {
         try {
-          const len = t.value.length;
-          let pos = key === 'Home' || key === 'ArrowUp' && !(t instanceof HTMLTextAreaElement) ? 0
-            : key === 'End' || key === 'ArrowDown' && !(t instanceof HTMLTextAreaElement) ? len
-              : key === 'ArrowLeft' ? Math.max(0, (t.selectionStart ?? 0) - 1)
-                : key === 'ArrowRight' ? Math.min(len, (t.selectionEnd ?? len) + 1)
-                  : (t.selectionStart ?? 0);
-          if (mods.shift)
-            t.setSelectionRange(Math.min(pos, t.selectionStart ?? pos), Math.max(pos, t.selectionEnd ?? pos));
-          else
-            t.setSelectionRange(pos, pos);
+          const start = t.selectionStart ?? 0, end = t.selectionEnd ?? 0, backward = t.selectionDirection === 'backward';
+          const back = key === 'ArrowLeft' || key === 'ArrowUp' || key === 'Home';
+          const from = mods.shift ? (backward ? start : end) : (back ? start : end);
+          // Left or Right with something selected goes to that end of it.
+          const to = !mods.shift && start !== end && (key === 'ArrowLeft' || key === 'ArrowRight') ? from : caretStop(key, t.value, from);
+          const anchor = mods.shift ? (backward ? end : start) : to;
+          t.setSelectionRange(Math.min(anchor, to), Math.max(anchor, to), to < anchor ? 'backward' : 'forward');
         } catch { /* ignore */ }
         return null;
       }
