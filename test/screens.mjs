@@ -280,6 +280,9 @@ await test('permission window: typing when it appears answers nothing; the butto
     await sleep(110);
   }
   expect(off() && w.document.activeElement.id !== 'deny', 'Deny has focus while the person is still typing: the next Space or Enter presses it');
+  const tab = new w.KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true });
+  w.document.body.dispatchEvent(tab);
+  expect(tab.defaultPrevented, 'Tab moves focus out of the window\'s page before the buttons work');
   key('Escape');
   await sleep(20);
   expect(!sent.length && !w.wasClosed, 'Escape in mid-typing answered: ' + JSON.stringify(sent));
@@ -298,6 +301,7 @@ await test('permission window: every answer is outside the part that scrolls, so
     expect(w.$('ask').contains(w.$(id)), `#${id} is not in the part that scrolls`);
   for (const id of ['readonly', 'deny', 'once', 'hour', 'always'])
     expect(!w.$('ask').contains(w.$(id)), `#${id} scrolls away with the question`);
+  expect(!/auto|scroll/.test(css('files').overflowY) && css('files').maxHeight !== '120px', 'the file list scrolls by itself, so the window doesn\'t grow for it');
   const body = w.getComputedStyle(w.document.body);
   expect(body.display === 'flex' && body.height === '100vh', `the page is not held to the window's height (${body.display}, ${body.height})`);
 });

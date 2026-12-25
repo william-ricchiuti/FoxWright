@@ -125,9 +125,11 @@ function untrusted(s, max) {
   $('always').addEventListener('click', () => answer('always'));
   $('hour').addEventListener('click', () => answer('hour'));
   document.addEventListener('keydown', (e) => {
-    if (buttons[0].disabled)
+    if (buttons[0].disabled) {
       arm(); // not an answer yet, Escape neither: start the wait again, until nobody types
-    else if (e.key === 'Escape')
+      if (e.key === 'Tab')
+        e.preventDefault(); // it would move focus out of the page, and the next key with it
+    } else if (e.key === 'Escape')
       answer('deny');
   });
   // The buttons move when the window changes size (see fitWindow): wait again before they work.
