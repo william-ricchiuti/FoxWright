@@ -167,6 +167,43 @@ await test('a refused click on a read-only site: what the agent tells the person
   expect(ff.windows.length === windows + 1 && !r.error, `after removing the site: ${ff.windows.length - windows} windows, ${r.error}`);
 });
 
+await test('a permission window that waits shows in the badge, the toolbar title and the popup, which can bring it up', async () => {
+  const icon = {};
+  Object.assign(browser.action, { // each answers a little later, as Firefox does
+    setBadgeText: async ({ text }) => { icon.text = text; await sleep(5); },
+    setBadgeBackgroundColor: async () => { await sleep(5); },
+    setTitle: async ({ title }) => { icon.title = title; await sleep(5); },
+  });
+  const updates = [];
+  browser.windows.get = async () => ({ state: 'minimized' });
+  browser.windows.update = async (id, o) => { updates.push([id, o]); };
+  let win = null;
+  ff.onWindow = (x) => { win = x; };
+  ff.addTab(4, 'https://news.test/');
+  const call = click(4);
+  await sleep(50);
+  expect(win && icon.text === '?' && /waiting for your answer/.test(icon.title), 'while it waits: ' + JSON.stringify(icon));
+  const w = await openPage('popup', fromPopup);
+  expect(shown(w, w.$('waiting')) && w.$('waiting-for').textContent === 'news.test', 'the popup says nothing about it: ' + w.$('waiting').textContent);
+  w.$('show-question').click();
+  await sleep(30);
+  expect(JSON.stringify(updates) === JSON.stringify([[win.id, { focused: true, state: 'normal' }]]), 'Show did: ' + JSON.stringify(updates));
+  ff.onWindow = () => {};
+  ff.answer(win, 'deny');
+  await call;
+  await sleep(1700);
+  expect(!shown(w, w.$('waiting')), 'the popup still says it waits');
+  expect(icon.text !== '?' && !/waiting/.test(icon.title), 'after the answer: ' + JSON.stringify(icon));
+  // Answered at once: the older update must not finish after the newer one.
+  nextAnswer('deny');
+  await click(4);
+  await sleep(60);
+  expect(icon.text !== '?' && !/waiting/.test(icon.title), 'after a quick answer: ' + JSON.stringify(icon));
+  // Web pages and the agent's tabs can't use the popup's button.
+  const other = await Promise.all(ff.events.message.fire({ kind: 'show-question', id: 'x' }, { id: 'foxwright-test', url: 'https://news.test/', tab: { id: 4 } }));
+  expect(other.every(x => x === undefined), 'a web page got an answer');
+});
+
 // ---- the permission window ----
 const QUESTION = {
   site: { type: 'site', origin: BANK, tabTitle: 'Bank' },

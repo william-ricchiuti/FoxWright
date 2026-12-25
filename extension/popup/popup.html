@@ -15,6 +15,11 @@
     </div>
   </header>
 
+  <section id="waiting" class="card alert" hidden aria-label="Waiting for you">
+    <p role="status"><strong>Waiting for your answer:</strong> <span id="waiting-for"></span></p>
+    <button id="show-question" type="button" class="primary">Show</button>
+  </section>
+
   <button id="pause" class="ghost" type="button" aria-keyshortcuts="Alt+Shift+K">Pause the agent <small id="pause-key">(Alt+Shift+K)</small></button>
 
   <section id="paused" class="card paused" hidden aria-labelledby="paused-title">

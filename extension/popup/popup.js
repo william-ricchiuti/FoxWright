@@ -38,6 +38,14 @@ function render(s) {
     $('setup-cmd').hidden = !d.cmd;
     setText('err', s.lastError && s.errorKind === 'exited' ? `Firefox said: ${s.lastError}` : '');
   }
+  // A permission window is open, perhaps behind another window.
+  const asked = s.questions || [];
+  $('waiting').hidden = !asked.length;
+  if (asked.length) {
+    const q = asked[0];
+    $('show-question').dataset.id = q.id;
+    setText('waiting-for', (q.type === 'pair' ? 'use this Firefox?' : q.origin.replace(/^https:\/\//, '')) + (asked.length > 1 ? ` (and ${asked.length - 1} more)` : ''));
+  }
   // Different versions, or an AI client that needs a restart: what to do depends on which side is older.
   const notes = s.versionNotes || [];
   const cmd = notes.find(n => n.cmd)?.cmd || '';
@@ -153,6 +161,7 @@ async function act(msg) {
 
 $('resume').addEventListener('click', () => act({ kind: 'resume' }));
 $('pause').addEventListener('click', () => act({ kind: 'pause' }));
+$('show-question').addEventListener('click', () => act({ kind: 'show-question', id: $('show-question').dataset.id }));
 $('retry').addEventListener('click', () => act({ kind: 'reconnect' }));
 $('bname').addEventListener('change', () => act({ kind: 'setName', name: $('bname').value }));
 $('bname').addEventListener('keydown', (e) => {

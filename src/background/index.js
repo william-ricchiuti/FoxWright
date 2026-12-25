@@ -4,7 +4,7 @@ import { VERSION, FULL, PAUSED_MSG, state, loadSettings, saveSettings, publicSta
 import { connect, reconnectNow, onRequest, send, getDoctorReport } from './native.js';
 import { tools, adoptOpenedTab, clearApprovals } from './tools.js';
 import { groupTabs, isAllowed, originOf, injectPageHooks, noteAgentActivity, forgetSite, noteGroupChange } from './tabs.js';
-import { handlePromptMessage, denyAllPrompts, abandonPrompts } from './prompt.js';
+import { handlePromptMessage, denyAllPrompts, abandonPrompts, showQuestion } from './prompt.js';
 import { startNetLog } from './netlog.js';
 import { startUpdateGuard } from './update.js';
 import { loadLog, flushLog, logEvent, describeForLog, resultOfError, logOrigin, readLog, clearLog, setLogEnabled, logEnabled } from './actionlog.js';
@@ -120,9 +120,9 @@ function logAction(tool, args = {}, where, result) {
   }, () => {});
 }
 
-/** Status for our own pages: the shared public status plus the activity-log setting. */
+/** Status for our own pages: the shared public status plus the activity-log setting and the open questions. */
 function pageStatus() {
-  return { ...publicStatus(), logEnabled: logEnabled() };
+  return { ...publicStatus(), logEnabled: logEnabled(), questions: state.questions };
 }
 
 /** Foxwright's own one-line description of an agent action, for the popup when the agent gave none. */
@@ -267,6 +267,9 @@ browser.runtime.onMessage.addListener(async (msg, sender) => {
       if (!state.managedConfirm)
         state.confirmActions = msg.on === true;
       break;
+    case 'show-question':
+      await showQuestion(msg.id).catch(() => {}); // answered or closed in the meantime
+      return pageStatus();
     case 'reconnect':
       reconnectNow();
       return pageStatus();

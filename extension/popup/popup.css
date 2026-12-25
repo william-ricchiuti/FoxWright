@@ -27,6 +27,7 @@ h2 { margin: 0 0 8px; font-size: 13px; color: var(--ink-2); }
 .card.alert { border-color: var(--red); display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .card.alert strong { color: var(--red-ink); }
 .card p { margin: 0 0 8px; }
+.card.alert p { flex: 1; min-width: 0; margin: 0; overflow-wrap: anywhere; }
 .fine { color: var(--muted); font-size: 12px; }
 pre { margin: 0 0 8px; padding: 8px 10px; background: var(--ink); color: var(--paper); border-radius: 8px; user-select: all; white-space: pre-wrap; overflow-wrap: anywhere; }
 code { font: 12px ui-monospace, Menlo, monospace; }
