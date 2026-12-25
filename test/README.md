@@ -24,6 +24,7 @@ These tests run a real Firefox (via `web-ext run`, headless by default) with the
 | `background-rules.mjs` | What the network list shows, what Stop and a cancelled call end, what a call that takes too long says, how read_page diffs and get_page_text name what was left out, where a real click landed. The real background script against the stand-in of `capture-zoom.mjs`. |
 | `background-rules.mjs` | What the network list shows, what Stop and a cancelled call end, what a call that takes too long says. The real background script against the stand-in of `capture-zoom.mjs`. |
 | `unapproved-pages.mjs` | Pages the person hasn't approved, or approved for reading only: no picture, address or title reaches the agent, and none is loaded without asking. Same stand-in. |
+| `background-guards.mjs` | The background script's safety rules, one test each: Stop and a cancelled call reach the page, the open windows and what waits its turn; real input asks before it presses; read-only, 1-hour, container and private-window rules; uploads. Same stand-in. |
 | `agent-feature-verifiers.mjs` | The checks of the agent evaluation: right results pass, wrong ones don't. |
 | `upload-refusals.mjs` | Which paths `file_upload` refuses as keys or credentials, and which ordinary files it must not. |
 | `e2e-zoom-number.mjs` | For a real Firefox: grey boxes and coordinates at page zoom 50 % to 200 %, and typing into number fields. Written with the fixes after 0.9.1 and not run yet; CI runs it on Linux. |

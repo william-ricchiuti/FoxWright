@@ -20,6 +20,9 @@ const ready = new Promise(r => { markReady = r; });
 // cancelled it, or disconnected) before the call has run.
 onRequest(async (tool, args, ctl) => {
   await ready;
+  // Stop ends what was sent before it, also what still waits its turn: a Resume doesn't bring it back.
+  const gen = state.pauseGen;
+  const stopped = () => state.paused || state.pauseGen !== gen;
   const fn = tools[tool];
   if (!fn || (!PUBLIC_TOOLS.has(tool) && !tool.startsWith('_')))
     throw new Error(`Unknown tool ${tool}`);
@@ -44,7 +47,7 @@ onRequest(async (tool, args, ctl) => {
     // would otherwise interleave focus, typing and refs.
     result = await inTabQueue(tool, args?.tabId, () => {
       // Stop may have been pressed while this command waited behind another one.
-      if (state.paused && tool !== '_status' && tool !== '_pair_cancel')
+      if (stopped() && tool !== '_status' && tool !== '_pair_cancel')
         throw new Error(PAUSED_MSG);
       // Nobody waits for this call any more: don't run it. (Once it runs it is left to finish,
       // except that a permission or confirmation window it waits on is closed as not answered.)
@@ -60,10 +63,10 @@ onRequest(async (tool, args, ctl) => {
             browser.tabs.sendMessage(tabId, { foxwright: true, cmd: 'cancel' }).catch(() => {});
         };
       }
-      // What this request may still do is checked against the Stop count it started under.
+      // What this request may still do is checked against the Stop count it was sent under.
       // (One request per tab: the unqueued read-only tools run beside an action and must not take its
       // place here, or a Stop or cancel meant for the action would no longer reach it.)
-      const mine = { gen: state.pauseGen, ctl };
+      const mine = { gen, ctl };
       if (tabId !== null && !UNQUEUED.has(tool))
         state.live.set(tabId, mine);
       return Promise.resolve().then(() => fn(args)).finally(() => {
@@ -73,10 +76,10 @@ onRequest(async (tool, args, ctl) => {
     });
   } catch (e) {
     if (logged)
-      logAction(logTool, args, where, state.paused ? 'paused' : resultOfError(e));
+      logAction(logTool, args, where, stopped() ? 'paused' : resultOfError(e));
     // Stopped part-way (wait, typing, a permission window closed by Stop): one message, which
     // tells the agent not to carry on.
-    if (state.paused && !tool.startsWith('_'))
+    if (stopped() && !tool.startsWith('_'))
       throw new Error(PAUSED_MSG);
     throw friendlyTabError(e, args?.tabId);
   } finally {
@@ -84,7 +87,7 @@ onRequest(async (tool, args, ctl) => {
       noteAgentActivity(args?.tabId);
   }
   // Stop pressed while this command ran: don't report success for an interrupted action.
-  if (state.paused && !tool.startsWith('_')) {
+  if (stopped() && !tool.startsWith('_')) {
     logAction(logTool, args, where, 'paused');
     throw new Error(PAUSED_MSG);
   }

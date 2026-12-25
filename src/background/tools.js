@@ -1610,7 +1610,9 @@ export const tools = {
       const cond = { text: args.text || undefined, text_gone: args.text_gone || undefined, ref_gone: args.ref_gone || undefined, idle: args.until === 'idle' };
       if (!cond.text && !cond.text_gone && !cond.ref_gone && !cond.idle) {
         const secs = Math.max(0, Math.min(10, Number(args.duration ?? 1)));
-        await sleep(secs * 1000);
+        for (const end = Date.now() + secs * 1000; Date.now() < end; await sleep(Math.min(100, Math.max(0, end - Date.now()))))
+          assertLive(tab.id); // Stop, or the AI client gave up
+        assertLive(tab.id);
         return text(`Waited ${secs}s.`);
       }
       await ensurePermission(tab);
