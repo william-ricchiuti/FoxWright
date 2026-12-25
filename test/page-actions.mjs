@@ -372,6 +372,29 @@ await test('Enter in a form leaves focus in the field, so the next text goes the
   expect(log.join() === 'b click,f submit' && page.shown('a') === 'milk, eggs', `${log}; ${page.shown('a')}`);
 });
 
+await test('Tab from a dialog\'s own box goes to the first control in it', async () => {
+  const page = await fakePage('<a href="#" id=skip data-box="0,0,80,20">Skip</a><div id=d role=dialog tabindex=-1 data-box="0,0,80,20"><input id=n data-box="0,20,80,20"><button data-box="0,40,80,20">OK</button></div>');
+  const from = async (id, text) => {
+    page.focus(id);
+    await page.send('key', { text });
+    return page.d.activeElement.id;
+  };
+  expect(await from('d', 'Tab') === 'n' && await from('d', 'shift+Tab') === 'skip' && await from('skip', 'Tab') === 'n', page.d.activeElement.id);
+});
+
+await test('Tab moves through the fields inside a web component', async () => {
+  const page = await fakePage('<a href="#" id=top data-box="0,0,80,20">Top</a><div id=host></div><button id=end data-box="0,60,80,20">End</button>');
+  const inside = page.el('host').attachShadow({ mode: 'open' });
+  inside.innerHTML = '<input id=a data-box="0,20,80,20"><input id=b data-box="0,40,80,20">';
+  page.focus('top');
+  const seen = [];
+  for (const text of ['Tab', 'Tab', 'Tab', 'shift+Tab']) {
+    await page.send('key', { text });
+    seen.push(page.input.deepActiveElement().id);
+  }
+  expect(seen.join() === 'a,b,end,b', seen.join());
+});
+
 await test('Enter on a custom button without a key handler says why nothing happened', async () => {
   const page = await fakePage('<div id=d role=button tabindex=0 data-box="0,0,80,20">Go</div>');
   page.focus('d');

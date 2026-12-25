@@ -729,8 +729,19 @@ function imeKeyEvent(type: string) {
   return new KeyboardEvent(type, { key: 'Unidentified', code: '', keyCode: 229, which: 229, bubbles: true, cancelable: true, composed: true, view: window } as any);
 }
 
-function tabbables(): HTMLElement[] {
-  const all = Array.from(document.querySelectorAll<HTMLElement>(FOCUSABLE)).filter(el => {
+/** Every element of the page in document order, also those inside web components. */
+function allElements(root: Document | ShadowRoot = document, out: Element[] = []): Element[] {
+  for (const e of Array.from(root.querySelectorAll('*'))) {
+    out.push(e);
+    const inner = shadowOf(e);
+    if (inner)
+      allElements(inner, out);
+  }
+  return out;
+}
+
+function tabbables(page: Element[]): HTMLElement[] {
+  const all = (page.filter(e => e.matches(FOCUSABLE)) as HTMLElement[]).filter(el => {
     const ti = el.getAttribute('tabindex');
     if (ti !== null && parseInt(ti) < 0)
       return false;
@@ -943,11 +954,16 @@ function defaultAction(key: string, mods: Mods, target: Element | null): string 
         return `${describe(t)} is a custom control: Enter only works on it if the page handles the key. Check the page first; click it only if nothing changed.`;
       return null;
     case 'Tab': {
-      const list = tabbables();
+      const page = allElements();
+      const list = tabbables(page);
       const cur = deepActiveElement();
-      let idx = cur ? list.indexOf(cur as HTMLElement) : -1;
-      idx = mods.shift ? (idx <= 0 ? list.length - 1 : idx - 1) : (idx + 1) % Math.max(1, list.length);
-      const next = list[idx];
+      const idx = cur ? list.indexOf(cur as HTMLElement) : -1;
+      let next: HTMLElement | undefined = list[mods.shift ? (idx <= 0 ? list.length - 1 : idx - 1) : (idx + 1) % Math.max(1, list.length)];
+      if (idx < 0 && cur && cur !== document.body) {
+        // Focus is on something Tab itself never reaches, such as a dialog's own box: go on from there.
+        const after = new Set(page.slice(page.indexOf(cur) + 1));
+        next = (mods.shift ? list.filter(e => !after.has(e)).pop() : list.find(e => after.has(e))) || next;
+      }
       if (next) {
         next.focus();
         if (isTextField(next) && !(next instanceof HTMLTextAreaElement))
