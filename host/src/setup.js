@@ -659,8 +659,9 @@ export function signalablePid(pid) {
 }
 
 /**
- * For a helper from before 0.8 (it answers without the key handshake, so its pid is only a claim):
- * true if that process's command line runs that install's helper script. Not checked on Windows.
+ * True if that process's command line runs that install's helper script. For a pid that is only a
+ * claim: one a helper from before 0.8 answers (it does no key handshake), or one in a registry file.
+ * Not checked on Windows.
  */
 function runsHelperScript(pid, dir, name) {
   if (isWin)
@@ -1396,8 +1397,11 @@ export async function doctor({ share = false } = {}) {
       pre08++;
   }
   const withExt = connected.filter(s => s.extension);
+  // Registered and silent: a helper that hangs, or an entry a killed helper left whose pid another
+  // program has now (after a restart, say). Only the first is worth a word.
+  const hung = connected.length ? [] : live.filter(e => (isWin ? ff.running !== false : runsHelperScript(e.pid, foxwrightDir(), HOST_NAME)));
   if (share) {
-    report.push(`Firefox connection: ${withExt.length ? 'connected' : connected.length ? 'waiting for the extension' : pre08 ? 'Firefox runs a helper from before 0.8' : live.length ? 'helper did not answer' : 'no running helper found'}`);
+    report.push(`Firefox connection: ${withExt.length ? 'connected' : connected.length ? 'waiting for the extension' : pre08 ? 'Firefox runs a helper from before 0.8' : hung.length ? 'helper did not answer' : 'no running helper found'}`);
     if (withExt.some(s => s.oldClientAt))
       report.push('An AI client with an MCP server from before 0.8 was refused: yes');
     if (!withExt.length)
@@ -1422,8 +1426,8 @@ export async function doctor({ share = false } = {}) {
       `Run ${SETUP_LATEST} : it installs the current helper and restarts the one Firefox is running. Then restart your AI client.`);
   } else if (connected.length) {
     bad(`A helper is running (pid ${connected.map(s => s.pid).join(', ')}) but the extension hasn't said hello to it`, 'Restart Firefox, or toggle the Foxwright extension off and on in about:addons.');
-  } else if (live.length) {
-    bad(`A helper is registered (pid ${live.map(e => e.pid).join(', ')}) but doesn't answer`, `Restart Firefox. If it keeps happening, look at the end of the helper log: ${logPath()}`);
+  } else if (hung.length) {
+    bad(`A helper is registered (pid ${hung.map(e => e.pid).join(', ')}) but doesn't answer`, `Restart Firefox. If it keeps happening, look at the end of the helper log: ${logPath()}`);
   } else {
     // No helper at all: why?
     const prof = extensionInProfiles();

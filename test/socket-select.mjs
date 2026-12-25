@@ -1,6 +1,6 @@
 // Which Firefox a call reaches when several profiles are connected (host/src/client.js use(),
 // host/src/browsers.js): after a switch every call goes to the selected one, also when the
-// connection to the old one was still being made.
+// connection to the old one was still being made, and when a crashed helper left its entry behind.
 // The helpers here are small stand-ins that do the real handshake (auth.js), so the test decides
 // when each one answers. No Firefox needed.
 //   node test/socket-select.mjs
@@ -123,6 +123,19 @@ await test('the old Firefox ready before the new one: still the selected one', a
   } finally {
     c.close();
     await personal.close();
+  }
+});
+
+await test('an entry left by a crashed helper, its pid now another program\'s, does not hide the running Firefox', async () => {
+  const other = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { stdio: 'ignore' });
+  try {
+    register(other.pid, WORK, 'Work', Date.now() - 24 * 3600 * 1000); // yesterday's
+    const c = new HelperClient({ browserId: WORK, browserName: 'Work' });
+    const r = await c.call('read_page').catch(e => e.message);
+    c.close();
+    expect(r === 'Work', r);
+  } finally {
+    other.kill();
   }
 });
 

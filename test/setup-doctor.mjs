@@ -195,6 +195,39 @@ await test('doctor: Firefox not running; stale registry entries of dead helpers 
   expect(!fs.existsSync(path.join(reg, '999999.json')) && !fs.existsSync(path.join(reg, '999999.sock')), 'stale files should be gone');
 });
 
+await test('doctor: an entry left by a killed helper whose pid another program has now is not taken for a helper', async () => {
+  const { spawn } = await import('node:child_process');
+  const reg = path.join(main.home, '.foxwright/browsers');
+  const app = path.join(main.home, '.foxwright/app/foxwright.mjs');
+  const hang = 'setTimeout(() => {}, 60000);';
+  const entry = (pid) => {
+    fs.writeFileSync(path.join(reg, `${pid}.json`), JSON.stringify({ pid, socket: path.join(reg, `${pid}.sock`), browserId: 'abcdefabcdef', name: 'Work', version: '0.9.1', started: 1 }));
+    fs.writeFileSync(path.join(reg, `${pid}.sock`), '');
+  };
+  const other = spawn(process.execPath, ['-e', hang], { stdio: 'ignore' });
+  let helper;
+  const real = fs.readFileSync(app);
+  try {
+    entry(other.pid);
+    let r = main.run(['doctor']);
+    expect(/✗ Firefox is not running/.test(r.out) && !/A helper is registered/.test(r.out), r.out);
+    expect(/no running helper found/.test(main.run(['doctor', '--share']).out), 'doctor --share');
+    // A helper that really hangs is still reported.
+    fs.writeFileSync(app, hang);
+    helper = spawn(process.execPath, [app, 'host'], { stdio: 'ignore' });
+    entry(helper.pid);
+    r = main.run(['doctor']);
+    expect(r.out.includes(`A helper is registered (pid ${helper.pid}) but doesn't answer`), r.out);
+  } finally {
+    fs.writeFileSync(app, real);
+    for (const p of [other, helper].filter(Boolean)) {
+      p.kill();
+      for (const f of ['json', 'sock'])
+        fs.rmSync(path.join(reg, `${p.pid}.${f}`), { force: true });
+    }
+  }
+}, { skip: isWin && 'the command line of a process is not read on Windows' });
+
 await test('doctor: Firefox running, extension not installed / disabled / enabled-but-not-connected', () => {
   const ps = { FOXWRIGHT_TEST_PS: firefoxPs() };
   writeProfile(main.home, { ext: null });
