@@ -4,7 +4,7 @@ These tests run a real Firefox (via `web-ext run`, headless by default) with the
 
 | Script | What it covers |
 |---|---|
-| `e2e.mjs` | 60 scenarios: outline and find, forms, React, ProseMirror, iframes (including `about:blank`/`srcdoc` editors), closed shadow roots, password masking, dialogs, drag-and-drop, keys, console, network, tabs, parallel calls, GIFs. Set `FOXWRIGHT_E2E_TRUSTED=1` to run them all through WebDriver BiDi. |
+| `e2e.mjs` | 83 scenarios: outline and find, forms, React, ProseMirror, iframes (including `about:blank`/`srcdoc` editors), closed shadow roots, password masking, dialogs, drag-and-drop, keys, console, network, tabs, parallel calls, GIFs. Set `FOXWRIGHT_E2E_TRUSTED=1` to run them all through WebDriver BiDi. |
 | `e2e-safety.mjs` | Presses the real buttons in the permission window and the toolbar popup through the test's own WebDriver BiDi session: Deny, Allow this session, Always allow + revoke, Pause/Resume (also while typing and while a prompt is open), upload approval. |
 | `e2e-permissions.mjs` | Approval timeouts, concurrent-call blocking, frame gating, upload confirmation, credential-file refusal. |
 | `e2e-store.mjs` | Smoke test of the AMO build (no `javascript_tool`). |
@@ -33,7 +33,7 @@ These tests run a real Firefox (via `web-ext run`, headless by default) with the
 | `sandbox-probe.mjs` | Records what happens with a Snap or Flatpak Firefox (does Firefox start the helper, the exact errors). CI runs it, non-blocking. |
 | `bench-actions.mjs` | Median latency of common tool calls. |
 | `realsites.mjs` | 52 tasks on real websites (needs internet access). |
-| `agent-eval.mjs` + `agent-tasks.mjs` | A real agent does 26 everyday tasks (25 without `--ask`); independent checks. Needs the agent CLI, logged in; a Claude run costs about $4 with Opus 5.5 (less with a cheaper --model). Options: `--agent claude|codex|opencode|qwen` (e.g. `--agent opencode --model deepseek/deepseek-flash`), `--trusted`, `--ask`, `--repeat N`, `--only REGEX`; `--serve`/`--runner` keep Firefox in Docker and the agent CLI on your computer (see the script header and docs/evaluations/0.8.1). |
+| `agent-eval.mjs` + `agent-tasks.mjs` | A real agent does 26 everyday tasks (25 without `--ask`); independent checks. Needs the agent CLI, logged in; the first 17 tasks cost about $4 with Opus 5.5 (less with a cheaper --model). Options: `--agent claude|codex|opencode|qwen` (e.g. `--agent opencode --model deepseek/deepseek-flash`), `--trusted`, `--ask`, `--repeat N`, `--only REGEX`; `--serve`/`--runner` keep Firefox in Docker and the agent CLI on your computer (see the script header and docs/evaluations/0.8.1). |
 | `measure-outline.mjs` | Outline sizes on real sites. |
 
 Helpers: `harness.mjs` (fixture servers, Firefox, MCP client, `pageEval`, suite watchdog), `gap-lib.mjs` (test runner with known limits, extra fixture server, "person at the computer" helpers), `bidi-driver.mjs` (acts as the person at the computer), `ws-shim.mjs` (WebSocket on Node 20 too), `run-suites.mjs` (runs several suites or the groups `offline`, `gaps` and `all`, prints a pass/fail table; a suite that couldn't run is NOT RUN, never a pass, and makes it exit 2), `fetch-amo-xpi.mjs` (downloads and unpacks the signed AMO XPI when it matches `package.json`'s version), `build-fixtures.mjs` (bundles the React and ProseMirror fixtures).
