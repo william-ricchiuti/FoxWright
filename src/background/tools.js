@@ -360,33 +360,35 @@ async function readCapped(r, maxBytes) {
  * On a site approved for reading only, loading a page or downloading a document again sends a new
  * request with the person's cookies, and on some sites that alone changes things (a sign-out link,
  * an unsubscribe or a one-click confirm link). So it asks first, once each time (D9). Shown: the
- * site and the path, never the query (it can carry tokens).
+ * site and the path, never the query (it can carry tokens). For history, `known` says that `url` is
+ * where it leads; without it, `url` is only the page being left.
  */
-async function confirmReadOnlyRequest(tab, url, what) {
+async function confirmReadOnlyRequest(tab, url, what, known = !['back', 'forward'].includes(what)) {
   const o = originOf(url);
   if (!o || levelOf(o, tab.id) !== 'read')
     return;
   let place = '';
-  try {
+  if (known) {
     const u = new URL(url);
-    place = (u.pathname.length > 80 ? u.pathname.slice(0, 79) + '…' : u.pathname) + (u.search ? ' (with a query)' : '');
-  } catch { /* history: no address yet */ }
+    place = (u.pathname.length > 60 ? u.pathname.slice(0, 59) + '…' : u.pathname) + (u.search ? ' (with a query)' : ''); // the window shows 80 characters
+  }
+  const where = known ? `opening ${o}${place}` : `going ${what} from ${o}`;
   const doing = { open: 'opens this page', reload: 'loads this page again', back: 'goes back in this tab\'s history', forward: 'goes forward in this tab\'s history', document: 'downloads this document again' }[what];
-  const a = await askUser({ type: 'action', navigation: true, origin: o, tabTitle: tab.title, element: { role: what === 'document' ? 'document' : 'page', name: place || what, reason: `${doing} on a site you approved for reading only; on some sites opening a page changes things (signs you out, unsubscribes, confirms a link from an email)` }, tabId: tab.id });
+  const a = await askUser({ type: 'action', navigation: true, origin: o, tabTitle: originOf(tab.url) === o ? tab.title : undefined, element: { role: what === 'document' ? 'document' : 'page', name: place || `not known yet (the ${what === 'back' ? 'previous' : 'next'} page in the tab's history)`, reason: `${doing} on a site approved for reading only; even that can sign you out or unsubscribe you` }, tabId: tab.id }); // the window shows 120 characters of the reason
   if (a === 'once') {
     await requireTab(tab.id);
     assertLive(tab.id);
     return;
   }
   if (a === 'timeout')
-    throw new Error(`Waiting for the user to allow opening ${o}${place} timed out. Ask the user to answer the Foxwright window, then try again.`);
-  throw new Error(`The user did not allow opening ${o}${place}. ${o} is approved for reading only, and opening pages there needs the user's OK each time (it sends a request with their cookies). Read the page that is open, or ask the user to give the site full access in the Foxwright toolbar popup.`);
+    throw new Error(`Waiting for the user to allow ${where} timed out. Ask the user to answer the Foxwright window, then try again.`);
+  throw new Error(`The user did not allow ${where}. ${o} is approved for reading only, and opening pages there needs the user's OK each time (it sends a request with their cookies). Read the page that is open, or ask the user to give the site full access in the Foxwright toolbar popup.`);
 }
 
 const REFETCH_MS = 30000;
 const timedOut = e => e?.name === 'TimeoutError' || e?.name === 'AbortError';
 
-async function refetchTabDocument(tab, maxBytes) {
+async function refetchTabDocument(tab, maxBytes, asked) {
   const u = new URL(tab.url);
   if (u.protocol !== 'https:' && u.protocol !== 'http:')
     throw new Error(`Foxwright can only re-download http(s) documents, not ${u.protocol} ones.`);
@@ -401,7 +403,8 @@ async function refetchTabDocument(tab, maxBytes) {
   const doc = docTypes.get(tab.id);
   if (doc && doc.method && doc.method !== 'GET')
     throw new Error(`The document was the answer to a ${doc.method} request, so Foxwright can't download it again.`);
-  await confirmReadOnlyRequest(tab, tab.url, 'document');
+  if (asked !== tab.url)
+    await confirmReadOnlyRequest(tab, tab.url, 'document');
   // force-cache: the copy Firefox just showed is usually still in its cache, so no new download.
   let r;
   try {
@@ -425,10 +428,10 @@ async function refetchTabDocument(tab, maxBytes) {
   return { bytes: buf, contentType: (r.headers.get('content-type') || '').toLowerCase(), container: tab.cookieStoreId && tab.cookieStoreId !== 'firefox-default' && !tab.incognito };
 }
 
-async function pdfText(tab) {
+async function pdfText(tab, asked) {
   let got;
   try {
-    got = await refetchTabDocument(tab, 60 * 1048576);
+    got = await refetchTabDocument(tab, 60 * 1048576, asked);
   } catch (e) {
     throw new Error(`Tab ${tab.id} shows a PDF in Firefox's PDF viewer, which extensions can't read directly, and Foxwright couldn't download the PDF to read it: ${e.message}`);
   }
@@ -1314,14 +1317,19 @@ export const tools = {
       const other = args.url === 'back' ? 'forward' : 'back';
       await go(args.url);
       // An extension can't see where history leads before going there. If it leads to a site
-      // the user hasn't approved, step straight back out, ask, and only then go again.
+      // the user hasn't approved, or to another one approved for reading only, step straight back
+      // out, ask, and only then go again.
       const landed = await waitForLoad(tab.id, 30000, navSince);
       const lo = originOf(landed.url);
-      if (lo && !isAllowed(lo, tab.id) && landed.url !== tab.url) {
+      const level = levelOf(lo, tab.id);
+      if (lo && (!level || (level === 'read' && lo !== originOf(tab.url))) && landed.url !== tab.url) {
         const t1 = Date.now();
         await go(other);
         await waitForLoad(tab.id, 30000, t1);
-        await ensureOriginPermission(landed.url, undefined, 'read', tab.id);
+        if (level)
+          await confirmReadOnlyRequest(tab, landed.url, args.url, true);
+        else
+          await ensureOriginPermission(landed.url, undefined, 'read', tab.id);
         navSince = Date.now();
         await go(args.url);
       }
@@ -1519,14 +1527,23 @@ export const tools = {
 
   async get_page_text(args) {
     let tab;
+    let asked; // the address the person already allowed to download again in this call
     try {
       tab = await tabForPageTool(args);
-    } catch (e) {
+    } catch (err) {
+      let e = err;
+      // Perhaps a PDF or JSON document on a read-only site: finding out sends a request, so ask first.
+      if (e.unknownDocument) {
+        const t = await requireTab(args.tabId);
+        await confirmReadOnlyRequest(t, t.url, 'document');
+        asked = t.url;
+        e = await ensureContent(t.id, 0, asked).then(() => e, x => x);
+      }
       // Firefox's PDF viewer: the site was approved above (the error comes after the permission
       // check), so download the PDF and extract its text.
       if (/built-in PDF viewer/.test(String(e?.message)) && typeof args.tabId === 'number') {
         const t = await requireTab(args.tabId);
-        const p = await pdfText(t);
+        const p = await pdfText(t, asked);
         return pagedText(`Title: ${t.title || '(untitled)'}\nURL: ${t.url}\nSource: ${p.source}`, p.text, args, { notes: p.notes });
       }
       if (!e.jsonViewer)
@@ -1542,7 +1559,8 @@ export const tools = {
       // private window) it would read the JSON as a different identity. Don't.
       if (t.cookieStoreId && t.cookieStoreId !== 'firefox-default')
         throw new Error(`${viewerNote}\nFoxwright won't re-fetch it: the tab is in a container, and a re-fetch would use the default cookies instead of the container's. Take a screenshot to see what's on screen, or ask the user to open it in a normal tab.`);
-      await confirmReadOnlyRequest(t, t.url, 'document');
+      if (asked !== t.url)
+        await confirmReadOnlyRequest(t, t.url, 'document');
       // Never follow a redirect: it could lead to a site the user hasn't approved, with their cookies.
       // force-cache: the copy Firefox just showed is usually still cached, so no new request.
       let r;

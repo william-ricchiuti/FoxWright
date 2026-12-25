@@ -86,4 +86,94 @@ await test('leaving an unapproved page that asks "Leave page?" names only its si
   expect(/did not leave https:\/\/bank\.test\. /.test(error) && !/SECRET|transfer/.test(error), error);
 });
 
+// ---------- sites approved for reading only ----------
+
+const windowSays = async w => (await ff.events.message.fire({ kind: 'prompt-details', id: ff.windowText(w).get('id') }, { url: w.url, id: 'foxwright-test' })[0]);
+/** Tab `id` with two pages in its history, on the second one. */
+function withHistory(id, first, second) {
+  ff.addTab(id, second);
+  const visits = [];
+  const to = async (tabId, url) => {
+    visits.push(url);
+    ff.events.beforeNavigate.fire({ tabId, frameId: 0, url });
+    ff.go(tabId, url);
+    for (const e of ['committed', 'domLoaded', 'navCompleted'])
+      ff.events[e].fire({ tabId, frameId: 0, url });
+  };
+  browser.tabs.goBack = tabId => to(tabId, first);
+  browser.tabs.goForward = tabId => to(tabId, second);
+  return visits;
+}
+async function answering(call, answer) {
+  const asked = [];
+  ff.onWindow = async (w) => {
+    asked.push(await windowSays(w));
+    await ff.answer(w, answer);
+  };
+  const r = await call();
+  ff.onWindow = () => {};
+  return { r, asked };
+}
+
+await test('going back into another site that is approved for reading only asks; Deny leaves the tab where it was', async () => {
+  const visits = withHistory(10, 'https://ro.test/logout?token=SECRET', 'https://a.test/after');
+  const no = await answering(() => ff.call('navigate', { tabId: 10, url: 'back' }), 'deny');
+  expect(no.asked.length === 1 && no.asked[0].origin === 'https://ro.test' && no.asked[0].element.name === '/logout (with a query)' && no.asked[0].tabTitle === undefined, JSON.stringify(no.asked));
+  expect(/reading only/.test(no.r.error) && ff.tabs.get(10).url === 'https://a.test/after' && !/SECRET/.test(no.r.error), `${no.r.error || no.r.text}; tab at ${ff.tabs.get(10).url}`);
+  visits.length = 0;
+  const yes = await answering(() => ff.call('navigate', { tabId: 10, url: 'back' }), 'once');
+  expect(yes.asked.length === 1 && !yes.r.error && ff.tabs.get(10).url.startsWith('https://ro.test/logout'), yes.r.error || JSON.stringify(yes.asked));
+});
+
+await test('going back on a read-only site asks once, and doesn\'t name the current page as the one it goes to', async () => {
+  withHistory(11, 'https://ro.test/list', 'https://ro.test/item/5');
+  const { r, asked } = await answering(() => ff.call('navigate', { tabId: 11, url: 'back' }), 'once');
+  expect(asked.length === 1 && !r.error, `${asked.length} windows; ${r.error}`);
+  expect(!/item/.test(asked[0].element.name) && /previous page/.test(asked[0].element.name), JSON.stringify(asked[0].element));
+});
+
+await test('the window for opening a page on a read-only site shows its reason whole, and says when the address has a query', async () => {
+  ff.addTab(12, 'https://ro.test/');
+  for (const url of [`https://ro.test/${'a'.repeat(120)}?token=1`, 'back', 'forward']) {
+    const { asked } = await answering(() => ff.call('navigate', { tabId: 12, url }), 'deny');
+    const { name, reason } = asked[0].element;
+    expect(reason.length <= 120 && !reason.includes('…'), `the window cuts the reason at 120 characters, this has ${reason.length}: ${reason}`);
+    expect(name.length <= 80 && (url.length < 10 || name.endsWith('(with a query)')), `${name.length} characters: ${name}`);
+  }
+});
+
+await test('a document on a read-only site is not requested to find out what it is; get_page_text asks once, then reads it', async () => {
+  const real = browser.scripting.executeScript;
+  const realFetch = globalThis.fetch;
+  const requests = [];
+  globalThis.fetch = async (url) => {
+    requests.push(url);
+    return new Response('{"balance":12}', { headers: { 'content-type': 'application/json' } });
+  };
+  browser.scripting.executeScript = async (o) => {
+    if (o.target.tabId === 13 && o.files?.[0] === 'content/content.js')
+      throw new Error('Missing host permission for the tab');
+    return real(o);
+  };
+  ff.onContent = async (id, m) => {
+    if (id === 13)
+      throw new Error('Could not establish connection. Receiving end does not exist.');
+    return answers(id, m);
+  };
+  ff.addTab(13, 'https://ro.test/confirm?id=9');
+  const look = await answering(() => ff.call('read_page', { tabId: 13 }), 'deny');
+  expect(!requests.length && !look.asked.length && /get_page_text asks the user/.test(look.r.error), `requests: ${requests}; ${look.r.error}`);
+  const no = await answering(() => ff.call('get_page_text', { tabId: 13 }), 'deny');
+  expect(!requests.length && no.asked.length === 1 && /did not allow opening/.test(no.r.error), `requests: ${requests}; ${no.r.error}`);
+  const yes = await answering(() => ff.call('get_page_text', { tabId: 13 }), 'once');
+  expect(yes.asked.length === 1 && /"balance": 12/.test(yes.r.text), `${yes.asked.length} windows; ${yes.r.error || yes.r.text}`);
+  // With full access nothing changed: it finds out by itself.
+  ff.addTab(13, 'https://a.test/data');
+  const full = await ff.call('read_page', { tabId: 13 });
+  expect(/JSON viewer/.test(full.error), full.error);
+  browser.scripting.executeScript = real;
+  globalThis.fetch = realFetch;
+  ff.onContent = answers;
+});
+
 finish();

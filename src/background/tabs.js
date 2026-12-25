@@ -682,6 +682,8 @@ export async function injectPageHooks(tabId, frameId = 0) {
 
 const inContainer = tab => !!tab.cookieStoreId && tab.cookieStoreId !== 'firefox-default';
 
+const needsAsking = (tab, asked) => /^https?:/i.test(tab.url) && levelOf(originOf(tab.url), tab.id) === 'read' && asked !== tab.url;
+
 /**
  * What kind of document a tab that can't be scripted shows, when the response that loaded it
  * wasn't seen: the tab was dragged into the group, restored with Firefox, opened by a link, or
@@ -690,10 +692,12 @@ const inContainer = tab => !!tab.cookieStoreId && tab.cookieStoreId !== 'firefox
  * refetchTabDocument; keep the two in step): http(s) only, the site already approved, never a
  * container or private tab (the background page only has the default cookies), GET, redirects
  * not followed. Returns null when it may not ask or got no answer (a real error page).
+ * On a site approved for reading only, a request needs the person's OK first: only get_page_text
+ * asks for it, and passes the address they allowed as `asked`.
  */
-async function probeDocType(tab) {
+async function probeDocType(tab, asked) {
   const o = originOf(tab.url);
-  if (!/^https?:/i.test(tab.url) || !o || !isAllowed(o, tab.id) || tab.incognito || inContainer(tab))
+  if (!/^https?:/i.test(tab.url) || !o || !isAllowed(o, tab.id) || tab.incognito || inContainer(tab) || needsAsking(tab, asked))
     return null;
   const stop = new AbortController();
   const timer = setTimeout(() => stop.abort(), 5000);
@@ -720,7 +724,7 @@ async function probeDocType(tab) {
   }
 }
 
-export async function ensureContent(tabId, frameId = 0) {
+export async function ensureContent(tabId, frameId = 0, asked = undefined) {
   try {
     const r = await sendWithin(tabId, frameId, { foxwright: true, cmd: 'ping', prefix: framePrefix(tabId, frameId) }, 1500);
     if (r && r.ok)
@@ -743,14 +747,16 @@ export async function ensureContent(tabId, frameId = 0) {
       if (await hostAccessRevoked(t.url))
         throw hostAccessError(t.url);
       const seen = docTypes.get(tabId);
-      const doc = (seen && seen.url === bareUrl(t.url) ? seen : await probeDocType(t)) || { type: '', method: 'GET' };
+      const known = seen && seen.url === bareUrl(t.url) ? seen : null;
+      const doc = known || await probeDocType(t, asked) || { type: '', method: 'GET' };
       const ct = doc.type;
       if (/json/.test(ct))
         throw Object.assign(new Error(`Tab ${tabId} shows a JSON response in Firefox's built-in JSON viewer, which extensions can't read or screenshot. ${doc.method === 'GET' ? 'get_page_text can re-fetch it.' : `It was the answer to a ${doc.method} request, so it can't be re-fetched.`} To read JSON pages directly, the user can set devtools.jsonview.enabled = false in about:config.`), { jsonViewer: doc.method === 'GET' });
       if (/pdf/.test(ct))
         throw new Error(`Tab ${tabId} shows a PDF in Firefox's built-in PDF viewer, which extensions can't read or screenshot. Use get_page_text to read its text (it supports query and offset).`);
       const p = shownPage(t);
-      throw new Error(`Tab ${tabId} is showing a Firefox error or internal page${p.title ? ` ("${p.title}")` : ''} for ${p.url}, which extensions can't read. The site may be down or unreachable; check the URL or try navigating again.${inContainer(t) ? ' (If it is a PDF or JSON document: Foxwright can\'t tell in a Firefox container tab; ask the user to open it in a normal tab.)' : ''}`);
+      const unknownDocument = !known && !inContainer(t) && needsAsking(t, asked);
+      throw Object.assign(new Error(`Tab ${tabId} is showing a Firefox error or internal page${p.title ? ` ("${p.title}")` : ''} for ${p.url}, which extensions can't read. The site may be down or unreachable; check the URL or try navigating again.${inContainer(t) ? ' (If it is a PDF or JSON document: Foxwright can\'t tell in a Firefox container tab; ask the user to open it in a normal tab.)' : ''}${unknownDocument ? ' (If it is a PDF or JSON document: this site is approved for reading only, so Foxwright didn\'t ask the server what it is; get_page_text asks the user, then reads it.)' : ''}`), { unknownDocument });
     }
     throw e;
   }
