@@ -25,6 +25,7 @@ const PHRASES = new RegExp(`(?<![\\p{L}\\p{N}])(${[
   '(accept|agree to) (and |my |your |the |this |all )*(offer|quote|bid|proposal|terms|contract|agreement|conditions)',
   'place (my |your |the |this |a )?(bid|bet)',
   '(complete|finish|finalize|finalise|request) (my |your |the |this )?(booking|reservation|payment|donation)',
+  'make (a |my |your |the |this )?(payment|donation|purchase|bid|offer)',
   '(issue|give|request) (a |the |full |partial )*refund',
   'start (my |your |the )?(free )?trial',
   'merge (pull|merge) request', 'add funds', 'top up', 'cash out', 'factory reset',

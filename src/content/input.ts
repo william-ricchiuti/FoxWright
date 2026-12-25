@@ -360,12 +360,10 @@ export async function clickTarget(target: Element, x: number, y: number, opts: C
       await tick();
       // The page may have drawn the element anew. The next click goes to the same control or to
       // nothing: what took its place may do something else.
-      const now = target.isConnected ? target : elementAt(x, y);
-      if (!now || describe(now) !== was && now !== target) {
+      if (!target.isConnected) {
         notes.push(`${was} was gone after click ${i - 1}, so it was not clicked again.`);
         break;
       }
-      target = now;
     }
     if (isOff(target)) {
       notes.push(i > 1 ? `${describe(target)} became disabled after click ${i - 1}, so it was not clicked again.` : `${describe(target)} is disabled, so nothing was pressed.`);
@@ -766,7 +764,7 @@ function tabbables(page: Element[]): HTMLElement[] {
 function scrollersFor(el: Element | null, vertical: boolean): Element[] {
   const page = document.scrollingElement || document.documentElement;
   const out: Element[] = [];
-  for (let e = el; e && e !== page && e !== document.documentElement; e = e.parentElement || ((e.getRootNode() as ShadowRoot).host ?? null)) {
+  for (let e = el; e && e !== page && e !== document.documentElement; e = e.assignedSlot || e.parentElement || ((e.getRootNode() as ShadowRoot).host ?? null)) {
     // <body>'s overflow belongs to the page as a whole, unless <html> has one of its own.
     if (e === document.body && getComputedStyle(document.documentElement).overflowY === 'visible')
       break;
@@ -1536,14 +1534,15 @@ function clickCenter(el: Element) {
 /** Custom comboboxes (MUI, react-select, Radix, Headless UI...): open, type, and click the matching option. */
 async function setCombobox(el: HTMLElement, value: string, check?: (opt: Element) => any): Promise<any> {
   const notes: string[] = [];
-  if (!value.trim() && !isTextField(el))
+  const types = isTextField(el) && !el.readOnly;
+  if (!value.trim() && !types)
     throw new Error(`${describe(el)} is a list to choose from, so it can't be set to an empty value. Click it with the computer tool to see whether it offers an empty choice.`);
   // An open list stays open: clicking its button again would close it.
   const lists = ownLists(el);
   if (el.getAttribute('aria-expanded') !== 'true' || !(lists.length ? lists.flatMap(l => visibleOptions(l)) : visibleOptions()).length)
     clickCenter(el);
   await tick();
-  if (isTextField(el)) {
+  if (isTextField(el) && types) {
     el.focus();
     try { el.select(); } catch { /* ignore */ }
     document.execCommand('delete');
@@ -1563,9 +1562,9 @@ async function setCombobox(el: HTMLElement, value: string, check?: (opt: Element
     await tick();
     notes.push(`Chose "${label}" from the list${label.toLowerCase() === flatText(value).toLowerCase() ? '' : ` (the closest to "${value}")`}.`);
   } else if (found.length) {
-    notes.push(`Nothing was chosen: "${value}" could mean ${found.slice(0, 10).map(o => JSON.stringify(optionText(o).slice(0, 80))).join(', ')}${found.length > 10 ? ` or ${found.length - 10} more` : ''}. Call form_input again with the full text of one of them${isTextField(el) ? ' (the box now holds what was typed)' : ''}.`);
+    notes.push(`Nothing was chosen: "${value}" could mean ${found.slice(0, 10).map(o => JSON.stringify(optionText(o).slice(0, 80))).join(', ')}${found.length > 10 ? ` or ${found.length - 10} more` : ''}. Call form_input again with the full text of one of them${types ? ' (the box now holds what was typed)' : ''}.`);
   } else {
-    notes.push(`No list option matching "${value}" appeared${isTextField(el) ? '; the text was typed into the box' : ''}. Take a screenshot or read_page to see what the widget offers.`);
+    notes.push(`No list option matching "${value}" appeared${types ? '; the text was typed into the box' : ''}. Take a screenshot or read_page to see what the widget offers.`);
   }
   return { target: describe(el), value: isTextField(el) ? el.value : optionText(el) || undefined, notes };
 }
@@ -1640,7 +1639,7 @@ export async function formInput(args: { ref: string; value: string | boolean | n
   if (el instanceof HTMLSelectElement) {
     const opts = Array.from(el.options);
     const picks = (w: string) => {
-      const exact = opts.find(o => o.value === w) || opts.find(o => o.text.trim() === w);
+      const exact = opts.find(o => flatText(o.text) === flatText(w)) || opts.find(o => o.value === w); // (the text first: it is what the agent sees)
       return exact ? [exact] : matching(opts, w, o => o.text);
     };
     let wanted: string[];
@@ -1666,6 +1665,9 @@ export async function formInput(args: { ref: string; value: string | boolean | n
     const chosen = found.map(f => f[0]);
     if (chosen.some(c => !c) || !chosen.length)
       throw new Error(`No option matching "${wanted.filter((_, i) => !chosen[i]).join(', ') || wanted.join(', ')}". Options: ${opts.slice(0, 40).map(o => `"${o.text.trim()}" (value=${o.value})`).join(', ')}`);
+    const off = chosen.find(o => o.disabled || (o.parentElement instanceof HTMLOptGroupElement && o.parentElement.disabled));
+    if (off)
+      throw new Error(`"${off.text.trim()}" is greyed out in ${describe(el)}, so it can't be chosen now. Nothing was changed.`);
     el.focus();
     if (el.multiple)
       for (const o of opts) o.selected = chosen.includes(o);

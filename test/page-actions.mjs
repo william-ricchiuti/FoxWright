@@ -64,6 +64,19 @@ await test('a double click does not press what took the place of the first butto
   expect(!log.length && /was gone after click 1/.test(r.result.notes.join()), `${log}; ${JSON.stringify(r)}`);
 });
 
+await test('a double click on a row\'s Delete does not delete the next row too', async () => {
+  const rows = names => names.map((n, i) => `<li id=r${i}>${n} <button id=d${i} data-box="0,${i * 20},80,20">Delete</button></li>`).join('');
+  const page = await fakePage(`<ul id=list>${rows(['a', 'b', 'c'])}</ul>`);
+  let left = ['a', 'b', 'c'];
+  const draw = () => {
+    page.el('list').innerHTML = rows(left);
+    left.forEach((n, i) => page.el('d' + i).addEventListener('click', () => { left = left.filter(x => x !== n); draw(); }));
+  };
+  draw();
+  const r = await page.send('click', { x: 5, y: 5, clickCount: 3 });
+  expect(left.join() === 'b,c' && /was gone after click 1/.test(r.result.notes.join()), `${left}; ${JSON.stringify(r)}`);
+});
+
 await test('a double click still sends two clicks and a dblclick', async () => {
   const page = await fakePage('<div id=d data-box="0,0,80,20">x</div>'), log = [];
   page.on('d', 'click dblclick', log);
@@ -273,6 +286,14 @@ await test('a dropdown value picks what it names, not any option with those lett
   expect(/No option matching "US"/.test((await set('US')).error), 'US');
   const unclear = (await set('United')).error;
   expect(/could mean "United States".*"United Kingdom"/.test(unclear) && page.el('s').selectedIndex === 0, unclear);
+});
+
+await test('a dropdown goes by the text the agent sees before the hidden value, and refuses a greyed-out choice', async () => {
+  const page = await fakePage('<select id=s data-box="0,0,80,20"><option value=0>Choose…</option><option value=1>2</option><option value=2>1</option><option value=x disabled>Sold out</option><optgroup label=Old disabled><option value=y>Last year</option></optgroup></select>');
+  const set = async value => (await page.send('formInput', { ref: 's', value }));
+  expect((await set('1')).result?.value === '1' && page.el('s').value === '2', page.el('s').value);
+  for (const v of ['Sold out', 'x', 'Last year'])
+    expect(/greyed out/.test((await set(v)).error) && page.el('s').value === '2', `${v}: ${page.el('s').value}`);
 });
 
 await test('a custom list picks what the value names, and asks when it could be several', async () => {
@@ -515,7 +536,7 @@ await test('buttons that spend, commit or cannot be undone are asked about, harm
   const yes = ['Send', 'Pay now', 'Sending…', 'Deleting…', 'Submitting', 'Orders', 'Publish', 'Transfer funds',
     'Subscribe', '🔔 Subscribe now', 'Book now', 'Book a table', 'Book your stay', 'Reserve', 'Reserve now', 'Donate', 'Donate $5', 'Withdraw', 'Approve', 'Yes, approve', 'Accept offer', 'Accept the terms',
     'Accept all terms', 'Agree to terms', 'Place bid', 'Place a bid', 'Bid $20', 'Refund', 'Refund $12.00', 'Issue refund', 'Cancel subscription', 'Yes, cancel my subscription', 'Cancel order', 'Close account',
-    'Deactivate your account', 'Empty Trash', 'Empty the recycle bin', 'Discard draft', 'Renew', 'Start free trial', 'Complete booking', 'Merge pull request', 'Add funds'];
+    'Deactivate your account', 'Empty Trash', 'Empty the recycle bin', 'Discard draft', 'Renew', 'Start free trial', 'Complete booking', 'Merge pull request', 'Add funds', 'Make payment', 'Make a payment'];
   const no = ['Reply', 'Comment', 'Share', 'Share menu', 'Cancel', 'Cancel editing', 'Close', 'Close menu', 'Book', 'Books', 'Book details', 'Book club', 'Bookmark', 'Booking details', 'Reserved', 'Reserved seats', 'Reservations',
     'Approved', 'Status: Approved', 'Approvals', 'Pending approval', 'Subscriptions', 'Subscribers', 'Manage subscription', 'Refund policy', 'Refunds', 'Withdrawals', 'Donations', 'Bids', 'Current bid', 'Accept all cookies', 'Accept',
     'Empty', 'Trash', 'Empty state', 'Filter', 'Filter by approved', 'Apply filters', 'Renewal date', 'Plan', 'Plans', 'Merge cells', 'Terms', 'Next', 'Search', 'Sort by price', 'Show details', 'Archive thread'];
