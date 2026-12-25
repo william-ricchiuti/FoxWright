@@ -21,7 +21,7 @@ const OFFLINE = ['mcp-offline', 'socket-auth', 'socket-hostile', 'compat-offline
 const GROUPS = {
   gaps: GAPS,
   offline: OFFLINE,
-  all: [...OFFLINE, 'e2e', 'e2e+trusted', 'e2e-safety', 'e2e-permissions', 'e2e-store', 'e2e-resilience', 'e2e-multi', 'e2e-onboarding', 'e2e-storebuild', 'e2e-storebuild+trusted', 'e2e-permission-modes', 'e2e-zoom-number', ...GAPS, 'e2e-idle'],
+  all: [...OFFLINE, 'e2e', 'e2e+trusted', 'e2e-safety', 'e2e-permissions', 'e2e-store', 'e2e-resilience', 'e2e-multi', 'e2e-onboarding', 'e2e-storebuild', 'e2e-storebuild+trusted', 'e2e-permission-modes', 'e2e-zoom-number', 'e2e-stop-and-input', ...GAPS, 'e2e-idle'],
 };
 const HEADFUL = new Set(GAPS);
 
