@@ -161,6 +161,16 @@ await test('visible_only also counts when ref_id is an iframe', async () => {
   expect(!r.error && outline.asked.length === 2 && outline.asked[1].visible_only === true, r.error || JSON.stringify(outline.asked));
 });
 
+await test('get_page_text says what it left out', async () => {
+  readTab();
+  outline.text = { source: 'main', text: 'Long article', totalChars: 12, leftOut: 340, shadowText: true };
+  const all = (await ff.call('get_page_text', { tabId: 5 })).text;
+  expect(/About 340 more characters outside it/.test(all) && /inside web components/.test(all) && /Long article/.test(all), all);
+  outline.text = { source: 'body', text: '退款 30 天', totalChars: 7, leftOut: 0, shadowText: false };
+  const q = (await ff.call('get_page_text', { tabId: 5, query: 'the 退款 policy' })).text;
+  expect(outline.words.includes('退款') && /1 matching/.test(q) && !/characters outside|web components/.test(q), q);
+});
+
 // ---------- where a real click landed ----------
 
 await test('a click that lands on a one-time code or card number does not report its value', async () => {

@@ -210,4 +210,27 @@ await test('find sees a two-character word inside a Chinese or Japanese label', 
   q.close();
 });
 
+// ---------- get_page_text ----------
+
+const LONG = `<main>${'<p>A sentence of the article about chairs.</p>'.repeat(30)}</main>`;
+
+await test('a query with no match in the main article is looked for in the rest of the page', async () => {
+  const p = await page(`${LONG}<aside>Return window: refunds within 30 days</aside>`);
+  const miss = await p.send('pageText', { words: ['refunds'] });
+  expect(/refunds within 30 days/.test(miss.text) && /nothing in main/.test(miss.source) && !miss.leftOut, `${miss.source}: ${miss.text.slice(-80)}`);
+  const hit = await p.send('pageText', { words: ['chairs'] });
+  expect(hit.source === 'main' && !/refunds/.test(hit.text) && hit.leftOut >= 38, `${hit.source}, left out ${hit.leftOut}`);
+  p.close();
+});
+
+await test('get_page_text says when text sits inside web components', async () => {
+  const p = await page('<p>Hello</p><x-balance></x-balance>', (w, d) => { d.querySelector('x-balance').attachShadow({ mode: 'open' }).innerHTML = '<style>p{}</style><div>Balance 1,234</div>'; });
+  expect((await p.send('pageText')).shadowText === true, 'not reported');
+  p.close();
+  const q = await page('<p>Hello</p><x-icon></x-icon>', (w, d) => { d.querySelector('x-icon').attachShadow({ mode: 'open' }).innerHTML = '<style>p{}</style><svg></svg>'; });
+  await q.send('activity', { label: 'Reading the page' });
+  expect((await q.send('pageText')).shadowText === false, 'reported for an icon, or for Foxwright\'s own pill');
+  q.close();
+});
+
 finish();

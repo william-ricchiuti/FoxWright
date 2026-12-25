@@ -458,17 +458,21 @@ async function pdfText(tab) {
 
 const PAGE_TEXT_MAX = 5000000; // characters of page text get_page_text can page through
 
+function queryWords(query) {
+  const all = String(query).toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+  // Short words ("the", "of") are noise next to longer ones, but a query of only short words
+  // ("UK", "EU", "AI") must still match, and most Chinese and Japanese words are two characters.
+  const long = all.filter(w => w.length > 2 || /[\p{sc=Han}\p{sc=Hiragana}\p{sc=Katakana}\p{sc=Hangul}]/u.test(w));
+  return long.length ? long : all;
+}
+
 /** Page through text, or return just the passages matching a query (get_page_text). */
 function pagedText(head, full, args, { preformatted = false, notes = [] } = {}) {
   const max = Math.max(1000, Math.min(100000, Number(args.max_chars) || 20000));
   const noteText = notes.length ? notes.join('\n') + '\n' : '';
   if (args.query) {
     // Return only the passages that mention the query words (cheap way to answer a question about a long page).
-    const all = String(args.query).toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean);
-    // Short words ("the", "of") are noise next to longer ones, but a query of only short words
-    // ("UK", "EU", "AI") must still match.
-    const long = all.filter(w => w.length > 2);
-    const words = long.length ? long : all;
+    const words = queryWords(args.query);
     const paras = full.split(/\n+/).map(p => (preformatted ? p.trimEnd() : p.trim())).filter(p => p.trim());
     const scored = paras.map((p, i) => ({ i, p, s: words.reduce((n, w) => n + (p.toLowerCase().includes(w) ? 1 : 0), 0) })).filter(x => x.s > 0);
     scored.sort((a, b) => b.s - a.s || a.i - b.i);
@@ -1562,8 +1566,14 @@ export const tools = {
     }
     if (checkAccessible(tab) === 'blank')
       return text(`Tab ${tab.id} is blank.`);
-    const r = await sendContent(tab.id, 0, 'pageText', { maxChars: PAGE_TEXT_MAX });
-    const notes = r.truncated ? [`(The page has ${r.totalChars} characters of text; only the first ${PAGE_TEXT_MAX} can be read.)`] : [];
+    const r = await sendContent(tab.id, 0, 'pageText', { maxChars: PAGE_TEXT_MAX, words: args.query ? queryWords(args.query) : undefined });
+    const notes = [];
+    if (r.leftOut)
+      notes.push(`(This is the page's main part. About ${r.leftOut} more characters outside it (menus, sidebars, footer) ${args.query ? 'were not searched' : 'are left out; a query that matches nothing in the main part searches them too'}. read_page shows them.)`);
+    if (r.truncated)
+      notes.push(`(The page has ${r.totalChars} characters of text; only the first ${PAGE_TEXT_MAX} can be read.)`);
+    if (r.shadowText)
+      notes.push('(Some text on this page sits inside web components, which this tool can\'t read; read_page shows it.)');
     return pagedText(`Title: ${r.title}\nURL: ${r.url}\nSource: ${r.source}`, r.text, args, { preformatted: !!r.preformatted, notes });
   },
 
