@@ -261,6 +261,59 @@ await test('form_input leaves a checkbox alone when the page asks "Are you sure?
   expect((await page.send('formInput', { ref: 'ok', value: true })).result.checked && page.el('ok').checked, 'an ordinary checkbox');
 });
 
+const options = (...names) => names.map((n, i) => `<div role=option id=o${i} data-box="0,${20 + 20 * i},200,20">${n}</div>`).join('');
+
+await test('a dropdown value picks what it names, not any option with those letters in it', async () => {
+  const page = await fakePage(`<select id=s data-box="0,0,80,20"><option value="">Choose…</option><option value=f>Female</option><option value=m>Male (M)</option><option value=au>Australia</option><option value=0>United States</option><option value=0>United Kingdom</option><option value=d>Den (family)</option></select>`);
+  const set = async value => (await page.send('formInput', { ref: 's', value }));
+  for (const [value, got, close] of [['Male', 'Male (M)', true], ['f', 'Female'], ['female', 'Female'], ['United Kingdom', 'United Kingdom'], ['family', 'Den (family)', true], ['', 'Choose…']]) {
+    const { result, error } = await set(value);
+    expect(result?.value === got && /closest/.test(result.notes.join()) === !!close, `${value}: ${JSON.stringify(result || error)}`);
+  }
+  expect(/No option matching "US"/.test((await set('US')).error), 'US');
+  const unclear = (await set('United')).error;
+  expect(/could mean "United States".*"United Kingdom"/.test(unclear) && page.el('s').selectedIndex === 0, unclear);
+});
+
+await test('a custom list picks what the value names, and asks when it could be several', async () => {
+  const pick = async (value, ...names) => {
+    const page = await fakePage(`<button id=c role=combobox aria-controls=l data-box="0,0,200,20">Pick</button><div id=l role=listbox>${options(...names)}</div>`), log = [];
+    names.forEach((n, i) => page.el(`o${i}`).addEventListener('click', () => log.push(n)));
+    const { result } = await page.send('formInput', { ref: 'c', value });
+    return { chosen: log.join(), notes: result.notes.join() };
+  };
+  const male = await pick('Male', 'Female', 'Male (M)');
+  expect(male.chosen === 'Male (M)' && /closest to "Male"/.test(male.notes), JSON.stringify(male));
+  expect((await pick('large', 'Extra Large', 'Large')).chosen === 'Large', 'exact');
+  const two = await pick('New York', 'New York, NY', 'New York Mills, MN');
+  expect(!two.chosen && /could mean "New York, NY", "New York Mills, MN"/.test(two.notes), JSON.stringify(two));
+});
+
+await test('an autocomplete that still shows its old list is given time to replace it', async () => {
+  const page = await fakePage(`<input id=c role=combobox aria-controls=l data-box="0,0,200,20"><div id=l role=listbox>${options('Parisot, France')}</div>`), log = [];
+  page.on('o0', 'click', log);
+  setTimeout(() => {
+    page.el('l').innerHTML = options('Paris, France');
+    page.el('o0').addEventListener('click', () => log.push('new'));
+  }, 200);
+  await page.send('formInput', { ref: 'c', value: 'Paris' });
+  expect(log.join() === 'new', log.join());
+});
+
+await test('a dropdown that is already open is not closed', async () => {
+  const page = await fakePage(`<button id=c role=combobox aria-expanded=false aria-controls=l data-box="0,0,200,20">Size</button><div id=box></div>`), log = [];
+  page.el('c').addEventListener('click', () => {
+    const open = page.el('c').getAttribute('aria-expanded') !== 'true';
+    page.el('c').setAttribute('aria-expanded', open);
+    page.el('box').innerHTML = open ? `<div id=l role=listbox>${options('Large')}</div>` : '';
+    if (open)
+      page.on('o0', 'click', log);
+  });
+  await page.send('click', { ref: 'c' });
+  const { result } = await page.send('formInput', { ref: 'c', value: 'Large' });
+  expect(log.join() === 'o0 click', JSON.stringify(result));
+});
+
 // ---------- keys and hovering ----------
 
 await test('Space presses a focused button and ticks a checkbox, once, and scrolls elsewhere', async () => {

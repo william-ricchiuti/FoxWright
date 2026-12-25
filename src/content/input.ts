@@ -1417,6 +1417,8 @@ function optionText(o: HTMLElement) {
   return (o.getAttribute('aria-label') || o.innerText || o.textContent || '').replace(/\s+/g, ' ').trim();
 }
 
+const flatText = (s: string) => s.replace(/\s+/g, ' ').trim();
+
 /** The lists a combobox says it controls (aria-controls / aria-owns), on it or on its focused input. */
 function ownLists(combo: Element | null): Element[] {
   const ids = new Set<string>();
@@ -1427,25 +1429,50 @@ function ownLists(combo: Element | null): Element[] {
   return [...ids].map(id => document.getElementById(id)).filter((x): x is HTMLElement => !!x);
 }
 
-async function pickOption(value: string, combo: Element | null = null, timeoutMs = 2500): Promise<HTMLElement | null> {
-  const want = value.trim().toLowerCase();
+/**
+ * The choices that `want` can mean: the one with exactly that text, else those that start with it,
+ * else those with a word that starts with it. "US" doesn't mean "Australia", nor "Male" "Female".
+ */
+function matching<T>(items: T[], want: string, textOf: (item: T) => string): T[] {
+  want = flatText(want).toLowerCase();
+  const texts = items.map(i => flatText(textOf(i)).toLowerCase());
+  const those = (test: (t: string) => boolean) => items.filter((_, i) => test(texts[i]) && texts.indexOf(texts[i]) === i); // (the same text twice is one choice)
+  const exact = texts.indexOf(want);
+  if (exact >= 0)
+    return [items[exact]];
+  if (!want)
+    return [];
+  const start = those(t => t.startsWith(want));
+  const inside = new RegExp(`[^\\p{L}\\p{N}]${want.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`, 'u');
+  return start.length ? start : those(t => inside.test(t));
+}
+
+/** A choice other than the exact text is taken only from a list that has stood still this long: an
+ *  autocomplete shows its old list until the server has answered. */
+const LIST_STILL_MS = 400;
+
+/** The option that `value` means; [] if none appeared, several if it could be any of them. */
+async function pickOption(value: string, combo: Element | null = null, timeoutMs = 2500): Promise<HTMLElement[]> {
   const end = Date.now() + timeoutMs;
+  let hits: HTMLElement[] = [], seen = '', since = 0;
   while (Date.now() < end) {
     // Only the combobox's own list when it names one: an unrelated menu elsewhere on the page
     // (a row's "Delete row") must not be clicked because its text happens to match.
     const lists = ownLists(combo);
     const scoped = lists.flatMap(l => visibleOptions(l));
     const opts = lists.length ? scoped : visibleOptions().sort((a, b) => Number(a.getAttribute('role') !== 'option') - Number(b.getAttribute('role') !== 'option'));
-    const exact = opts.find(o => optionText(o).toLowerCase() === want);
-    const prefix = opts.find(o => optionText(o).toLowerCase().startsWith(want));
-    const contains = opts.find(o => optionText(o).toLowerCase().includes(want));
-    const hit = exact || prefix || contains;
-    if (hit)
-      return hit;
+    const now = opts.map(optionText).join('\n');
+    if (now !== seen || !since)
+      [seen, since] = [now, Date.now()];
+    hits = matching(opts, value, optionText);
+    if (!lists.length && hits.some(o => o.getAttribute('role') === 'option'))
+      hits = hits.filter(o => o.getAttribute('role') === 'option'); // not a menu that happens to be open too
+    if (hits.length === 1 && (flatText(optionText(hits[0])).toLowerCase() === flatText(value).toLowerCase() || Date.now() - since >= LIST_STILL_MS))
+      return hits;
     await new Promise(r => setTimeout(r, 100));
     throwIfStopped(); // the option may only appear after Stop: it must not be chosen then
   }
-  return null;
+  return hits;
 }
 
 function clickCenter(el: Element) {
@@ -1459,7 +1486,10 @@ async function setCombobox(el: HTMLElement, value: string, check?: (opt: Element
   const notes: string[] = [];
   if (!value.trim() && !isTextField(el))
     throw new Error(`${describe(el)} is a list to choose from, so it can't be set to an empty value. Click it with the computer tool to see whether it offers an empty choice.`);
-  clickCenter(el);
+  // An open list stays open: clicking its button again would close it.
+  const lists = ownLists(el);
+  if (el.getAttribute('aria-expanded') !== 'true' || !(lists.length ? lists.flatMap(l => visibleOptions(l)) : visibleOptions()).length)
+    clickCenter(el);
   await tick();
   if (isTextField(el)) {
     el.focus();
@@ -1469,8 +1499,9 @@ async function setCombobox(el: HTMLElement, value: string, check?: (opt: Element
       return { target: describe(el), value: el.value, notes: ['Cleared the box; nothing was chosen from the list.'] };
     await typeText({ text: value });
   }
-  const opt = await pickOption(value, el);
-  if (opt) {
+  const found = await pickOption(value, el);
+  if (found.length === 1) {
+    const opt = found[0];
     // Confirm-before-sending judges the option actually found ("thread" can pick "Delete thread").
     const stop = check?.(opt);
     if (stop)
@@ -1478,14 +1509,14 @@ async function setCombobox(el: HTMLElement, value: string, check?: (opt: Element
     const label = optionText(opt);
     clickCenter(opt);
     await tick();
-    notes.push(`Chose "${label}" from the list.`);
+    notes.push(`Chose "${label}" from the list${label.toLowerCase() === flatText(value).toLowerCase() ? '' : ` (the closest to "${value}")`}.`);
+  } else if (found.length) {
+    notes.push(`Nothing was chosen: "${value}" could mean ${found.slice(0, 10).map(o => JSON.stringify(optionText(o).slice(0, 80))).join(', ')}${found.length > 10 ? ` or ${found.length - 10} more` : ''}. Call form_input again with the full text of one of them${isTextField(el) ? ' (the box now holds what was typed)' : ''}.`);
   } else {
     notes.push(`No list option matching "${value}" appeared${isTextField(el) ? '; the text was typed into the box' : ''}. Take a screenshot or read_page to see what the widget offers.`);
   }
   return { target: describe(el), value: isTextField(el) ? el.value : optionText(el) || undefined, notes };
 }
-
-const flatText = (s: string) => s.replace(/\s+/g, ' ').trim();
 
 /**
  * Replace the content of a contenteditable editor (ProseMirror, Lexical, Slate, Quill, plain
@@ -1556,7 +1587,10 @@ export async function formInput(args: { ref: string; value: string | boolean | n
 
   if (el instanceof HTMLSelectElement) {
     const opts = Array.from(el.options);
-    const pick = (w: string) => opts.find(o => o.value === w) || opts.find(o => o.text.trim() === w) || opts.find(o => o.text.trim().toLowerCase() === w.toLowerCase()) || opts.find(o => o.text.toLowerCase().includes(w.toLowerCase()));
+    const picks = (w: string) => {
+      const exact = opts.find(o => o.value === w) || opts.find(o => o.text.trim() === w);
+      return exact ? [exact] : matching(opts, w, o => o.text);
+    };
     let wanted: string[];
     if (Array.isArray(v)) {
       wanted = (v as unknown[]).map(String);
@@ -1569,22 +1603,31 @@ export async function formInput(args: { ref: string; value: string | boolean | n
         } catch { /* not JSON */ }
       }
       // <select multiple>: several options as an array, or as "A, B" / one per line.
-      wanted = Array.isArray(arr) ? arr.map(String) : el.multiple && !pick(s) ? s.split(/\s*[,\n;]\s*/).filter(Boolean) : [s];
+      wanted = Array.isArray(arr) ? arr.map(String) : el.multiple && !picks(s).length ? s.split(/\s*[,\n;]\s*/).filter(Boolean) : [s];
     }
     if (!el.multiple && wanted.length > 1)
       throw new Error(`${describe(el)} allows only one choice; got ${wanted.length}.`);
-    const chosen = wanted.map(pick);
+    const found = wanted.map(picks);
+    const unclear = found.findIndex(f => f.length > 1);
+    if (unclear >= 0)
+      throw new Error(`"${wanted[unclear]}" could mean ${found[unclear].slice(0, 10).map(o => `"${o.text.trim()}" (value=${o.value})`).join(', ')}${found[unclear].length > 10 ? ` or ${found[unclear].length - 10} more` : ''}, so nothing was chosen. Give the full text or value of one of them.`);
+    const chosen = found.map(f => f[0]);
     if (chosen.some(c => !c) || !chosen.length)
       throw new Error(`No option matching "${wanted.filter((_, i) => !chosen[i]).join(', ') || wanted.join(', ')}". Options: ${opts.slice(0, 40).map(o => `"${o.text.trim()}" (value=${o.value})`).join(', ')}`);
     el.focus();
     if (el.multiple)
       for (const o of opts) o.selected = chosen.includes(o);
     else
-      nativeValueSetter(el).call(el, chosen[0]!.value);
+      chosen[0].selected = true; // (not by value: several options can share one)
     el.dispatchEvent(new Event('input', { bubbles: true }));
     el.dispatchEvent(new Event('change', { bubbles: true }));
     const selected = Array.from(el.selectedOptions).map(o => o.text.trim());
-    return { target: describe(el), value: el.multiple ? selected : selected.join(', '), ...(el.multiple ? { notes: [`${selected.length} option${selected.length === 1 ? '' : 's'} selected; all others were deselected.`] } : {}) };
+    const notes = el.multiple ? [`${selected.length} option${selected.length === 1 ? '' : 's'} selected; all others were deselected.`] : [];
+    chosen.forEach((o, i) => {
+      if (o.value !== wanted[i] && o.text.trim().toLowerCase() !== flatText(wanted[i]).toLowerCase())
+        notes.push(`"${o.text.trim()}" is the closest to "${wanted[i]}"; no option has exactly that name.`);
+    });
+    return { target: describe(el), value: el.multiple ? selected : selected.join(', '), notes };
   }
 
   const role = el.getAttribute('role');
