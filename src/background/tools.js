@@ -1603,6 +1603,10 @@ export const tools = {
     if (!blank) {
       await ensureContent(tab.id, 0);
       showActivity(tab.id);
+    } else if (action === 'screenshot' || action === 'zoom') {
+      // about:blank isn't always empty: a page can open such a window and fill it itself. There is no
+      // site to ask about and no way to grey anything out, so no picture (a GIF skips the frame).
+      return text(`Tab ${tab.id} is blank (${tab.url || 'about:blank'}), so there is no screenshot. Foxwright can't look at a window that a page opened without an address either. Navigate somewhere first.`);
     }
     if (action === 'screenshot')
       return screenshot(tab);
@@ -1903,8 +1907,8 @@ export const tools = {
     // access unless focus is on a form control; everything else (or no action given) full access.
     const reading = args.action === 'key' && isReadingKeys(args.text);
     const tab = await tabForPageTool(args, reading ? 'read' : 'full');
-    if (checkAccessible(tab) === 'blank')
-      return { data: { frameId: 0 } };
+    if (checkAccessible(tab) === 'blank') // a page can fill such a window itself: no keys without an approved site
+      throw new Error(`Tab ${tab.id} is blank; navigate to a page first.`);
     const guard = state.confirmActions && !reading && (args.action === 'type' || args.action === 'key') ? { action: args.action, text: String(args.text ?? ''), repeat: args.repeat } : undefined;
     let f = await sendContent(tab.id, 0, 'focusInfo', { guard, waitEditable: !!args.forType });
     const frameId = frameIdFromPrefix(tab.id, f.prefix);
