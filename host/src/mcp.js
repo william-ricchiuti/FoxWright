@@ -40,11 +40,19 @@ const bidi = new Bidi();
 // The call's AbortSignal is kept for everything done on its behalf, browser_batch steps included:
 // once it fires, nothing more is sent to Firefox for that call, and a request Firefox is working
 // on is cancelled there (client.js). Tidying up after input that was already sent still goes out.
-const cancelScope = new AsyncLocalStorage();
+// The same goes for Stop: `pauses` is the number of Stop presses when the call arrived. A Stop after
+// that ends the call for good, also if the user has pressed Resume since and the call was only
+// waiting its turn, or is a browser_batch with steps to go.
+const callScope = new AsyncLocalStorage(); // { signal, pauses }
 const SENT_AFTER_CANCEL = new Set(['_unmark', '_click_check']);
-const cancelled = () => !!cancelScope.getStore()?.aborted;
+const cancelled = () => !!callScope.getStore()?.signal?.aborted;
 const helperCall = helper.call.bind(helper);
-helper.call = (tool, args, timeoutMs) => helperCall(tool, args, timeoutMs, SENT_AFTER_CANCEL.has(tool) ? undefined : cancelScope.getStore());
+helper.call = (tool, args, timeoutMs) => {
+  const scope = SENT_AFTER_CANCEL.has(tool) ? undefined : callScope.getStore();
+  if (scope && scope.pauses !== pauseCount)
+    return Promise.reject(Object.assign(new Error(STOPPED_MSG), { fromHelper: true }));
+  return helperCall(tool, args, timeoutMs, scope?.signal);
+};
 // Which Firefox the shared socket led to: if that browser closes and another profile takes the
 // shared socket over, say so instead of silently carrying on in a different profile.
 let knownBrowser = null; // { browserId, name }
@@ -138,6 +146,7 @@ helper.onEvent((msg) => {
     pauseCount++;
 });
 const PAUSED_MSG = 'Foxwright is paused: the user pressed Stop. Do not continue browser actions. Ask the user to click Resume in the Foxwright toolbar popup if they want you to carry on.';
+const STOPPED_MSG = 'Stopped: the user pressed Stop after this call was made, so Foxwright did not carry on with it. Do not continue browser actions before you have asked the user. If Foxwright is still paused, they can click Resume in its toolbar popup.';
 function pausedError() {
   return Object.assign(new Error(PAUSED_MSG), { fromHelper: true });
 }
@@ -350,15 +359,24 @@ async function trustedComputerInner(a, st) {
   // WebDriver gives these characters a meaning (U+E007 is Enter): what looks like odd text would press keys.
   if ((a.action === 'type' || a.action === 'key') && /[\uE000-\uE05D]/.test(String(a.text ?? '')))
     throw Object.assign(new Error('The text has private-use characters (U+E000 to U+E05D), which Firefox would take as key presses such as Enter. Nothing was typed. Leave them out, and use the key action for keys.'), { fromHelper: true });
+  // A Stop reaches this process as an event from the extension. If that connection ends (extension
+  // turned off or removed, Firefox closed, another browser selected), nobody could stop the input any
+  // more: so it ends with the connection it was approved over.
+  await helper.connect();
+  const connection = helper.generation;
+  const pausesAtStart = callScope.getStore()?.pauses ?? pauseCount;
   const top = await bidi.contextFor(a.tabId, helper, 0);
-  // The extension refuses _point/_focus while paused, so only a Stop pressed from here on matters.
-  const pausesAtStart = pauseCount;
   const checkStop = () => {
     if (pauseCount !== pausesAtStart)
       throw pausedError();
   };
-  const send = (fn) => {
+  const checkLive = () => {
     checkStop();
+    if (helper.generation !== connection || !helper.socket || helper.socket.destroyed)
+      throw Object.assign(new Error(`Stopped ${VERB[a.action] || a.action}: the connection to the Foxwright extension ended (it was turned off or updated, or Firefox was closed). ${sentSoFar()} Check with the user, or call tabs_context_mcp to see if Firefox is back.`), { fromHelper: true });
+  };
+  const send = (fn) => {
+    checkLive();
     // Cancelled before any input was sent: send none. Input already under way is left to finish.
     if (!st.dispatched && cancelled())
       throw Object.assign(new Error(CANCELLED_MSG), { fromHelper: true });
@@ -414,14 +432,18 @@ async function trustedComputerInner(a, st) {
     approved.set(ctx, site || originOfUrl(url));
   };
   const VERB = { left_click: 'clicking', right_click: 'right-clicking', double_click: 'double-clicking', triple_click: 'triple-clicking', type: 'typing', key: 'pressing keys', scroll: 'scrolling', left_click_drag: 'dragging', hover: 'hovering' };
-  /** The call was cancelled while its input was being delivered: say how much went out. */
-  function cancelledPart() {
+  /** The input ended part-way: how much went out. */
+  function sentSoFar() {
     const total = progress.total, sent = progress.sent ?? 0;
     const unit = a.action === 'type' ? 'characters' : 'key presses';
-    const done = total === undefined || !st.dispatched ? 'Nothing was sent.'
+    return !st.dispatched ? 'Nothing was sent.'
+      : total === undefined ? 'Part of it may already have been sent.'
       : sent === 0 ? `None of the ${total} ${unit} were sent.`
       : `${sent} of ${total} ${unit} were already sent; the rest were not. Don't repeat the part that was sent.`;
-    return Object.assign(new Error(`Cancelled: the AI client stopped waiting for this call, so Foxwright stopped ${VERB[a.action] || a.action}. ${done} Check the page (read_page or a screenshot) before continuing.`), { fromHelper: true });
+  }
+  /** The call was cancelled while its input was being delivered. */
+  function cancelledPart() {
+    return Object.assign(new Error(`Cancelled: the AI client stopped waiting for this call, so Foxwright stopped ${VERB[a.action] || a.action}. ${sentSoFar()} Check the page (read_page or a screenshot) before continuing.`), { fromHelper: true });
   }
   function moved(now, was) {
     const done = progress.total === undefined ? ''
@@ -430,7 +452,7 @@ async function trustedComputerInner(a, st) {
     return Object.assign(new Error(`Stopped ${VERB[a.action] || a.action}${done}: ${now ? `the tab now shows ${now}` : 'the page was replaced'}, not ${was}, the site this action was approved for (the page navigated, e.g. Enter submitted a form). ${what} Check the page (read_page or a screenshot) before continuing.`), { fromHelper: true });
   }
   const guard = async ({ afterEnter = false } = {}) => {
-    checkStop();
+    checkLive();
     // The AI client gave up on this call (or its time ran out) part-way through: send no more.
     if (cancelled())
       throw cancelledPart();
@@ -440,7 +462,7 @@ async function trustedComputerInner(a, st) {
     // A navigation under way: wait for its new document (its URL is what counts). One that never
     // finishes (a download, a 204) only costs this wait; the URL check below still applies.
     await bidi.waitSettled(ctxs, 3000);
-    checkStop();
+    checkLive();
     for (const [ctx, origin] of approved) {
       const url = await bidi.currentUrl(ctx).catch(() => undefined);
       const site = siteOfUrl(url);
@@ -651,9 +673,9 @@ export async function runMcp() {
   server.registerTool = (name, def, fn) => {
     const { aliases = {}, inputSchema = {}, ...rest } = def;
     const obj = z.object(inputSchema);
-    // extra: the SDK's request context; a browser_batch step has none and inherits the batch's signal.
+    // extra: the SDK's request context; a browser_batch step has none and inherits the batch's scope.
     const run = async (raw, extra) => {
-      const signal = extra?.signal || cancelScope.getStore();
+      const scope = (extra ? null : callScope.getStore()) || { signal: extra?.signal, pauses: pauseCount };
       const a = { ...(raw || {}) };
       for (const [alias, canon] of Object.entries(aliases)) {
         if (a[canon] === undefined && a[alias] !== undefined)
@@ -663,9 +685,21 @@ export async function runMcp() {
       const p = obj.safeParse(a);
       if (!p.success)
         return errorResult(`Invalid arguments for ${name}: ${p.error.issues.map(i => `${i.path.join('.') || '(args)'}: ${i.message}`).join('; ')}`);
-      // Cancelled while it waited its turn (or before a batch step began): it is never started.
-      const start = () => (signal?.aborted ? errorResult(CANCELLED_MSG) : fn(p.data));
-      const r = await cancelScope.run(signal, () => (UNSERIALIZED.has(name) ? start() : serialized(p.data.tabId ?? 'default', start)));
+      // Cancelled, or Stop pressed, while it waited its turn (or before a batch step began): it is never started.
+      const start = () => (scope.signal?.aborted ? errorResult(CANCELLED_MSG) : scope.pauses !== pauseCount ? errorResult(STOPPED_MSG) : fn(p.data));
+      const r = await callScope.run(scope, async () => {
+        try {
+          if (UNSERIALIZED.has(name))
+            return await start();
+          // Which tab is settled before the call joins that tab's queue: without tabId it must not
+          // run beside a call that names the same tab. ("back" and "forward" need a tabId.)
+          if ('tabId' in inputSchema && p.data.tabId === undefined && !(name === 'navigate' && /^(back|forward)$/.test(p.data.url)))
+            p.data.tabId = await serialized('default', () => (scope.signal?.aborted || scope.pauses !== pauseCount ? undefined : defaultTab()));
+          return await serialized(p.data.tabId ?? 'default', start);
+        } catch (e) {
+          return errorResult(e);
+        }
+      });
       const note = sessionBusyNote();
       if (note && Array.isArray(r?.content))
         r.content.push({ type: 'text', text: note });
@@ -756,7 +790,7 @@ export async function runMcp() {
     const winner = await new Promise((resolve) => {
       let left = asks.length;
       for (const { e, c } of asks) {
-        c.call('_pair', {}, 130000, cancelScope.getStore()).then(r => (r?.data ? resolve(e) : null)).catch(() => null).finally(() => {
+        c.call('_pair', {}, 130000, callScope.getStore()?.signal).then(r => (r?.data ? resolve(e) : null)).catch(() => null).finally(() => {
           if (--left === 0)
             resolve(null);
         });
