@@ -1387,7 +1387,7 @@ export const tools = {
       readFrame = res.frameRedirect;
       await ensureFramePermission(tab, readFrame);
       await ensureContent(tab.id, readFrame);
-      res = await sendContent(tab.id, readFrame, 'snapshot', { filter: args.filter, depth: args.depth });
+      res = await sendContent(tab.id, readFrame, 'snapshot', { filter: args.filter, depth: args.depth, visible_only: args.visible_only });
     }
     const yaml = await stitchFrames(tab.id, res, args, 3);
     const vp = res.viewport;
@@ -1403,12 +1403,24 @@ export const tools = {
     const prev = perTab.get(key);
     // Kept per tab for diffs: an enormous outline (a page built to be huge) is not kept.
     const keep = body.length <= OUTLINE_KEEP_MAX;
-    if (keep)
-      perTab.set(key, { url: res.url, docId: res.docId, yaml: body });
-    else
-      perTab.delete(key);
-    if (perTab.size > 12)
-      perTab.delete(perTab.keys().next().value);
+    // `cut` says where the last full outline was cut off for the agent ({ at, of } in lines; null when
+    // it got all of it): a later diff must not call text it never got "unchanged".
+    const keepOutline = (cut) => {
+      if (keep)
+        perTab.set(key, { url: res.url, docId: res.docId, yaml: body, cut });
+      else
+        perTab.delete(key);
+      if (perTab.size > 12)
+        perTab.delete(perTab.keys().next().value);
+    };
+    const fullOutline = (head) => {
+      const out = truncateLines(head + body, max);
+      const lines = s => s.split('\n').length;
+      const of = lines(body);
+      // truncateLines adds one line of its own.
+      keepOutline(out === head + body ? null : { at: Math.max(0, Math.min(of, lines(out) - 1 - (lines(head) - 1))), of });
+      return text(out);
+    };
     if (args.diff) {
       let why = '';
       if (!keep)
@@ -1419,21 +1431,29 @@ export const tools = {
         why = 'the page navigated since the last read_page';
       else {
         const d = outlineDiff(prev.yaml, body);
+        const unseen = prev.cut ? `The last full outline you got was cut off after line ${prev.cut.at} of ${prev.cut.of}; what came after it was never shown to you. Read the page again without diff, with visible_only: true, ref_id or a larger max_chars, to see it.\n` : '';
         if (!d)
           why = 'too much changed for a useful diff';
-        else if (!d.lines.length)
-          return text(`${header}No changes since the previous read_page (${d.total} lines). Refs from it are still valid.`);
-        else {
+        else if (!d.lines.length) {
+          keepOutline(prev.cut);
+          return text(`${header}No changes since the previous read_page (${d.total} lines). Refs from it are still valid.${unseen ? `\n${unseen.trimEnd()}` : ''}`);
+        } else {
           const summary = `Changes since the previous read_page: ${d.added} added, ${d.removed} removed, ${d.changed} changed; the other ${d.total - d.added - d.changed} of ${d.total} lines are unchanged and omitted. "+" added, "-" removed, "~" changed (old version below it), indented lines without a mark are parents for context. Refs from earlier reads stay valid.\n`;
           const diffText = summary + d.lines.join('\n');
-          if (diffText.length < body.length)
-            return text(truncateLines(header + diffText, max));
+          if (diffText.length < body.length) {
+            const whole = header + unseen + diffText;
+            const out = truncateLines(whole, max);
+            if (out !== whole) // the agent didn't get all of it: compare with the same outline next time
+              return text(`${out}\n(These changes were cut off. The next read_page with diff: true lists them again; use a larger max_chars to get them all.)`);
+            keepOutline(prev.cut);
+            return text(out);
+          }
           why = 'the diff would be longer than the outline';
         }
       }
-      return text(truncateLines(`${header}(Full outline: ${why}.)\n${body}`, max));
+      return fullOutline(`${header}(Full outline: ${why}.)\n`);
     }
-    return text(truncateLines(header + body, max));
+    return fullOutline(header);
   },
 
   async find(args) {

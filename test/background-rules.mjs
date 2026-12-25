@@ -101,6 +101,8 @@ await test('typing that takes too long is stopped in the page, and the error say
   expect(page.log.at(-1) === 'cancel' && /Part of it may have been done/.test(r.error), `page got ${page.log}; ${r.error || r.text}`);
 });
 
+// ---------- reading: diffs, frames, page text ----------
+
 const outline = { yaml: '', docId: 'd1', iframes: [], asked: [] };
 const readTab = () => {
   ff.addTab(5, 'https://a.test/list');
@@ -116,6 +118,48 @@ const readTab = () => {
     return { ok: true, result: true };
   };
 };
+const rows = (n, text) => Array.from({ length: n }, (_, i) => `- listitem [ref=e${i + 1}]: Row ${i} ${text(i)}`).join('\n');
+const readDiff = async (more = {}) => (await ff.call('read_page', { tabId: 5, diff: true, ...more })).text;
+
+await test('a diff after a read that was cut off says that the rest was never shown', async () => {
+  readTab();
+  outline.yaml = rows(2000, () => 'text');
+  const first = (await ff.call('read_page', { tabId: 5 })).text;
+  const last = Number(/Row (\d+) text\n… \[truncated/.exec(first)?.[1]);
+  expect(last > 100 && last < 1900, first.slice(-300));
+  const same = await readDiff();
+  expect(/No changes since the previous read_page/.test(same) && same.includes(`cut off after line ${last + 1} of 2000; what came after it was never shown to you`), same.slice(-400));
+  outline.yaml = rows(2000, i => (i === 3 ? 'changed' : 'text'));
+  const d = await readDiff();
+  expect(/~ - listitem \[ref=e4\]: Row 3 changed/.test(d) && /never shown to you/.test(d), d.slice(-400));
+  expect(/never shown to you/.test(await readDiff()), 'forgotten after one diff');
+  await ff.call('read_page', { tabId: 5, max_chars: 1000000 });
+  const whole = await readDiff();
+  expect(/No changes/.test(whole) && !/never shown/.test(whole), whole.slice(-300));
+});
+
+await test('changes a diff had no room for come back in the next diff', async () => {
+  readTab();
+  outline.docId = 'd2';
+  outline.yaml = rows(1200, () => 'old '.repeat(16));
+  await ff.call('read_page', { tabId: 5, max_chars: 1000000 });
+  outline.yaml = rows(1200, i => (i < 400 || i === 900 ? 'new' : 'old '.repeat(16)));
+  const cut = await readDiff();
+  expect(/truncated/.test(cut) && !/Row 900 new/.test(cut) && /The next read_page with diff: true lists them again/.test(cut), cut.slice(-400));
+  const again = await readDiff({ max_chars: 1000000 });
+  expect(/Row 900 new/.test(again), again.slice(-300));
+  expect(/No changes/.test(await readDiff()), 'the changes are listed for ever');
+});
+
+await test('visible_only also counts when ref_id is an iframe', async () => {
+  readTab();
+  ff.frames.get(5).push({ frameId: 3, parentFrameId: 0, url: 'https://a.test/inner' });
+  outline.redirect = 3;
+  outline.asked = [];
+  const r = await ff.call('read_page', { tabId: 5, ref_id: 'e9', visible_only: true });
+  outline.redirect = undefined;
+  expect(!r.error && outline.asked.length === 2 && outline.asked[1].visible_only === true, r.error || JSON.stringify(outline.asked));
+});
 
 // ---------- where a real click landed ----------
 
