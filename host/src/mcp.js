@@ -257,6 +257,7 @@ const jsonish = (schema) => z.preprocess((v) => {
   return v;
 }, schema);
 const numish = (schema) => z.preprocess((v) => (typeof v === 'string' && /^\s*-?\d+(\.\d+)?\s*$/.test(v) ? Number(v) : v), schema);
+const boolish = z.preprocess(v => (v === 'true' ? true : v === 'false' ? false : v), z.boolean());
 /** If a GIF recording is running for this tab, grab a frame after an action. */
 async function recordFrame(tab, click, extra = {}) {
   if (typeof tab !== 'number' || !isRecording(tab))
@@ -678,6 +679,79 @@ async function versionWarning() {
 
 export { describeVersionMismatch };
 
+// ---------- argument names ----------
+// Agents misspell arguments (tab_id, direction). Dropped without a word, a misspelled tab or target
+// sends the action to the wrong place and reports success.
+/** Tools that act on a page or tab: an unknown argument that may say what or where is refused there. Elsewhere it only gets a note. */
+const ACTS = new Set(['computer', 'form_input', 'navigate', 'file_upload', 'upload_image', 'tabs_close_mcp', 'browser_batch', 'javascript_tool', 'handle_dialog', 'resize_window']);
+const WHAT_OR_WHERE = new Set(('tab tabs window frame iframe ref refs element el selector locator xpath css target node uid '
+  + 'coordinate coordinates coord coords position pos point location region x y '
+  + 'value values text string input content option options checked selected key keys modifier modifiers button clicks count times repeat '
+  + 'direction delta amount action actions url link href path paths file files image code script steps accept').split(' '));
+const ALONE = /^(id|index|start|end|from|to)$/i; // only as the whole name: "save_to_disk" is harmless
+/** What agents call an argument here, for "did you mean" (only names the tool has are suggested). */
+const OTHER_NAMES = {
+  element: 'ref', el: 'ref', selector: 'ref', locator: 'ref', target: 'ref', node: 'ref', uid: 'ref', id: 'ref', x: 'coordinate', y: 'coordinate', position: 'coordinate', point: 'coordinate', location: 'coordinate',
+  from: 'start_coordinate', start: 'start_coordinate', to: 'coordinate', end: 'coordinate', value: 'text', input: 'text', content: 'text', string: 'text', times: 'repeat', count: 'repeat', link: 'url', href: 'url', button: 'action', clicks: 'action',
+};
+const plainName = k => k.toLowerCase().replace(/[^a-z0-9]/g, '');
+const words = k => k.replace(/([a-z])([A-Z])/g, '$1_$2').toLowerCase().split(/[^a-z]+/).filter(Boolean);
+/** Whether this unknown argument may say what to act on or with (a description or a reason doesn't). */
+const saysWhatOrWhere = (k, near) => !/desc|reason|summary|comment|explan|thought/i.test(k)
+  && (ALONE.test(k) || words(k).some(w => WHAT_OR_WHERE.has(w)) || (!!near && !OTHER_NAMES[plainName(k)] && words(near).some(w => WHAT_OR_WHERE.has(w))));
+const oneTypo = (a, b) => { // one letter changed, added or missing, or two swapped
+  if (a.length > b.length)
+    [a, b] = [b, a];
+  if (a.length < 3 || b.length - a.length > 1)
+    return false;
+  let i = 0;
+  while (i < a.length && a[i] === b[i]) i++;
+  return a.length < b.length ? a.slice(i) === b.slice(i + 1)
+    : a.slice(i + 1) === b.slice(i + 1) || (a[i] === b[i + 1] && a[i + 1] === b[i] && a.slice(i + 2) === b.slice(i + 2));
+};
+
+function argNames(schema, aliases) {
+  const valid = Object.keys(schema);
+  const other = new Map(valid.map(k => [plainName(k), k])); // tab_id, tabID, scrollDirection, maxChars
+  if (schema.tabId)
+    other.set('tab', 'tabId');
+  for (const [k, canon] of Object.entries(aliases))
+    other.set(plainName(k), canon);
+  return {
+    knows: k => other.has(plainName(k)),
+    /** The arguments under their right names, without null ones (some models send null for "not given"), and what is left over. */
+    fix(raw) {
+      const out = new Map(), unknown = [];
+      const given = raw && typeof raw === 'object' && !Array.isArray(raw) ? Object.entries(raw).filter(([, v]) => v !== null && v !== undefined) : [];
+      for (const [k, v] of given)
+        if (valid.includes(k))
+          out.set(k, v);
+      for (const [k, v] of given) {
+        if (valid.includes(k))
+          continue;
+        const canon = other.get(plainName(k));
+        if (canon && (!out.has(canon) || String(JSON.stringify(out.get(canon))) === String(JSON.stringify(v)))) {
+          out.set(canon, v);
+        } else {
+          out.set(k, v);
+          unknown.push({ key: k.slice(0, 40), clash: canon });
+        }
+      }
+      return { args: Object.fromEntries(out), unknown };
+    },
+    nearest(k) {
+      const plain = plainName(k);
+      const has = n => (n && valid.includes(n) ? n : undefined);
+      return has(OTHER_NAMES[plain]) || (words(k).includes('tab') && has('tabId')) || words(k).filter(w => !ALONE.test(w)).map(w => has(OTHER_NAMES[w]) || has(other.get(w))).find(Boolean)
+        || valid.find(v => oneTypo(plain, plainName(v)));
+    },
+  };
+}
+function ignoredNote(name, keys, nearest) {
+  const shown = keys.slice(0, 5).map(k => `"${k}"${nearest(k) ? ` (did you mean "${nearest(k)}"?)` : ''}`).join(', ');
+  return `Note: ${name} ignored ${keys.length > 1 ? 'arguments it doesn\'t have' : 'an argument it doesn\'t have'}: ${shown}${keys.length > 5 ? `, and ${keys.length - 5} more` : ''}.`;
+}
+
 // ---------- server ----------
 
 export async function runMcp() {
@@ -686,21 +760,23 @@ export async function runMcp() {
   const registered = {}; // name -> the SDK's RegisteredTool (enable/disable)
   const register = server.registerTool.bind(server);
   // Each tool's arguments go through the same parsing whether the tool is called directly or as
-  // a browser_batch step. `aliases` ({wrongName: rightName}) are accepted but not advertised,
-  // so they don't cost tokens in every tool listing.
+  // a browser_batch step: argNames() accepts common other spellings (not advertised, so they don't
+  // cost tokens in every tool listing) and finds the ones the tool doesn't have.
+  const names = {}; // tool -> its argNames()
   server.registerTool = (name, def, fn) => {
     const { aliases = {}, inputSchema = {}, ...rest } = def;
     const obj = z.object(inputSchema);
+    const { fix, nearest } = names[name] = argNames(inputSchema, aliases);
     // extra: the SDK's request context; a browser_batch step has none and inherits the batch's scope.
     const run = async (raw, extra) => {
       const scope = (extra ? null : callScope.getStore()) || { signal: extra?.signal, pauses: pauseCount };
-      const a = { ...(raw || {}) };
-      for (const [alias, canon] of Object.entries(aliases)) {
-        if (a[canon] === undefined && a[alias] !== undefined)
-          a[canon] = a[alias];
-        delete a[alias];
-      }
-      const p = obj.safeParse(a);
+      const { args, unknown } = fix(raw);
+      const wrong = ACTS.has(name) ? unknown.find(u => u.clash || saysWhatOrWhere(u.key, nearest(u.key))) : undefined;
+      if (wrong)
+        return errorResult(wrong.clash
+          ? `Nothing was done: "${wrong.key}" and "${wrong.clash}" mean the same for ${name}, but have different values. Send only "${wrong.clash}".`
+          : `Nothing was done: ${name} has no argument "${wrong.key}". ${name === 'navigate' && /new/i.test(wrong.key) ? 'To open a new tab, call tabs_create_mcp first.' : nearest(wrong.key) ? `Did you mean "${nearest(wrong.key)}"?` : ''} Its arguments: ${Object.keys(inputSchema).join(', ')}.`);
+      const p = obj.safeParse(args);
       if (!p.success)
         return errorResult(`Invalid arguments for ${name}: ${p.error.issues.map(i => `${i.path.join('.') || '(args)'}: ${i.message}`).join('; ')}`);
       // Cancelled, or Stop pressed, while it waited its turn (or before a batch step began): it is never started.
@@ -721,16 +797,20 @@ export async function runMcp() {
       const note = sessionBusyNote();
       if (note && Array.isArray(r?.content))
         r.content.push({ type: 'text', text: note });
+      if (unknown.length && Array.isArray(r?.content))
+        r.content.push({ type: 'text', text: ignoredNote(name, unknown.map(u => u.key), nearest) });
       return r;
     };
     handlers[name] = run;
-    registered[name] = register(name, { ...rest, inputSchema: Object.keys(aliases).length ? z.looseObject(inputSchema) : obj }, run);
+    // Loose, so that run() gets to see unknown arguments (the SDK would drop them without a word).
+    // `additionalProperties: {}` says nothing: leave it out of the listing.
+    registered[name] = register(name, { ...rest, inputSchema: z.looseObject(inputSchema).meta({ additionalProperties: undefined }) }, run);
     return registered[name];
   };
 
   server.registerTool('tabs_context_mcp', {
     description: 'List the tabs in the Foxwright tab group (the only tabs you may use), with their IDs, titles and URLs. Call this first. Pass createIfEmpty: true to open a new tab if the group is empty.',
-    inputSchema: { createIfEmpty: z.boolean().optional().describe('Create a tab in the Foxwright group if it is empty.') },
+    inputSchema: { createIfEmpty: boolish.optional().describe('Create a tab in the Foxwright group if it is empty.') },
   }, async (a) => {
     const r = await call('tabs_context_mcp', a);
     if (!r.isError) {
@@ -849,14 +929,15 @@ export async function runMcp() {
     inputSchema: {
       tabId,
       filter: z.enum(['all', 'interactive']).optional().describe('"interactive" lists only elements with refs (buttons, links, inputs...). Default "all".'),
-      depth: z.number().positive().optional().describe('Maximum tree depth (default 25). Lower it for huge pages.'),
+      depth: numish(z.number().positive()).optional().describe('Maximum tree depth (default 25). Lower it for huge pages.'),
       ref_id: z.string().optional().describe('Only return the subtree under this ref (or, for an iframe ref, the frame\'s content).'),
-      visible_only: z.boolean().optional().describe('Only include what is currently on screen (much smaller on long pages; scroll to see more).'),
+      visible_only: boolish.optional().describe('Only include what is currently on screen (much smaller on long pages; scroll to see more).'),
       max_chars: numish(z.number().positive()).optional().describe('Maximum characters to return (default 20000).'),
-      diff: z.boolean().optional().describe('Return changed lines and their parents for context. Reuse tabId, filter, depth, ref_id, and visible_only from the initial read. You can change max_chars. After navigation or if there is no matching prior read, returns the full outline.'),
+      diff: boolish.optional().describe('Return changed lines and their parents for context. Reuse tabId, filter, depth, ref_id, and visible_only from the initial read. You can change max_chars. After navigation or if there is no matching prior read, returns the full outline.'),
       wait_for: z.string().optional().describe('Wait until this text is on the page, or an element like \'dialog\' or \'button "Save"\' (role and name as the outline prints them) exists, then read. Up to timeout; raise it for slow results.'),
       timeout: numish(z.number()).optional().describe('Seconds to wait for wait_for (default 5, max 30).'),
     },
+    aliases: { ref: 'ref_id' },
   }, async (a) => call('read_page', a, a.wait_for ? 165000 : undefined));
 
   server.registerTool('find', {
@@ -884,10 +965,11 @@ export async function runMcp() {
       tabId,
       action_summary: actionSummary,
     },
+    aliases: { text: 'value' },
   }, async (a) => {
     const r = await call('form_input', a);
     if (!r.isError)
-      await recordFrame(a.tabId, undefined, { label: typeof a.action_summary === 'string' && a.action_summary.trim() ? a.action_summary.replace(/\s+/g, ' ').trim().slice(0, 120) : `Filled ${a.ref}` });
+      await recordFrame(a.tabId ?? lastTab, undefined, { label: typeof a.action_summary === 'string' && a.action_summary.trim() ? a.action_summary.replace(/\s+/g, ' ').trim().slice(0, 120) : `Filled ${a.ref}` });
     return r;
   });
 
@@ -923,7 +1005,7 @@ Actions:
       scale: numish(z.number()).optional().describe('For zoom: output size factor, 0.1-1.'),
       action_summary: actionSummary,
     },
-    aliases: { key: 'text', keys: 'text' }, // common slip: {action: "key", key: "Enter"}
+    aliases: { key: 'text', keys: 'text', direction: 'scroll_direction', amount: 'scroll_amount', coordinates: 'coordinate' }, // common slips, like {action: "key", key: "Enter"}
   }, async (a0) => {
     const clamp = (v, lo, hi) => (typeof v === 'number' && isFinite(v) ? Math.min(hi, Math.max(lo, Math.round(v))) : undefined);
     const a = { ...a0, scroll_amount: clamp(a0.scroll_amount, 1, 30), repeat: clamp(a0.repeat, 1, 100), duration: typeof a0.duration === 'number' ? Math.min(10, Math.max(0, a0.duration)) : undefined };
@@ -966,15 +1048,17 @@ Actions:
       tabId,
       timeout: numish(z.number()).optional().describe('Seconds to wait for the script (default 10, max 60).'),
     },
+    aliases: { code: 'text', script: 'text' },
   }, async (a) => call('javascript_tool', a, (Math.min(60, Math.max(1, Number(a.timeout) > 1000 ? Number(a.timeout) / 1000 : Number(a.timeout) || 10)) + 30) * 1000));
 
   server.registerTool('handle_dialog', {
     description: 'While you work in a tab, JavaScript alert/confirm/prompt dialogs don\'t block it: alerts are dismissed, confirms answered Cancel and prompts cancelled, and the tool result tells you what the page asked. Call this BEFORE an action to answer the next dialog in that tab differently (e.g. accept a "Are you sure?" confirm, or type into a prompt).',
     inputSchema: {
       tabId,
-      accept: z.boolean().describe('true = OK, false = Cancel.'),
+      accept: boolish.describe('true = OK, false = Cancel.'),
       prompt_text: z.string().optional().describe('Text to enter if the next dialog is a prompt().'),
     },
+    aliases: { text: 'prompt_text' },
   }, async (a) => call('handle_dialog', a));
 
   server.registerTool('read_console_messages', { // (no readOnlyHint: `clear` empties the list)
@@ -982,9 +1066,9 @@ Actions:
     inputSchema: {
       tabId,
       pattern: z.string().optional().describe('Regex to filter messages (case-insensitive).'),
-      onlyErrors: z.boolean().optional(),
-      limit: z.number().positive().optional().describe('Max messages (default 100, most recent).'),
-      clear: z.boolean().optional().describe('Clear the buffer after reading.'),
+      onlyErrors: boolish.optional(),
+      limit: numish(z.number().positive()).optional().describe('Max messages (default 100, most recent).'),
+      clear: boolish.optional().describe('Clear the buffer after reading.'),
     },
   }, async (a) => call('read_console_messages', a));
 
@@ -993,14 +1077,14 @@ Actions:
     inputSchema: {
       tabId,
       urlPattern: z.string().optional().describe('Only include URLs containing this string.'),
-      limit: z.number().positive().optional(),
-      clear: z.boolean().optional(),
+      limit: numish(z.number().positive()).optional(),
+      clear: boolish.optional(),
     },
   }, async (a) => call('read_network_requests', a));
 
   server.registerTool('resize_window', {
     description: 'Resize the Firefox window that contains the tab (outer size in pixels).',
-    inputSchema: { width: z.number().positive(), height: z.number().positive(), tabId },
+    inputSchema: { width: numish(z.number().positive()), height: numish(z.number().positive()), tabId },
   }, async (a) => call('resize_window', a));
 
   server.registerTool('file_upload', {
@@ -1011,7 +1095,7 @@ Actions:
       coordinate: coord.optional().describe('Screenshot coordinate of the drop zone, if no ref.'),
       tabId,
     },
-    aliases: { files: 'paths' },
+    aliases: { files: 'paths', path: 'paths', file: 'paths' },
   }, async (a) => {
     try {
       let total = 0;
@@ -1125,15 +1209,15 @@ Actions:
       tabId,
       filename: z.string().optional().describe('File name for export (saved in Downloads).'),
       options: jsonish(z.object({
-        showClickIndicators: z.boolean().optional(),
-        showDragPaths: z.boolean().optional(),
-        showActionLabels: z.boolean().optional(),
-        showProgressBar: z.boolean().optional(),
-        showWatermark: z.boolean().optional(),
+        showClickIndicators: boolish.optional(),
+        showDragPaths: boolish.optional(),
+        showActionLabels: boolish.optional(),
+        showProgressBar: boolish.optional(),
+        showWatermark: boolish.optional(),
         quality: numish(z.number()).optional().describe('1 (best) to 30 (smallest file). Default 10.'),
       })).optional().describe('For export: what to draw on the frames (all default true) and quality.'),
       coordinate: coord.optional().describe('For export: also drop the GIF onto this screenshot coordinate (a drop zone); the user confirms the upload.'),
-      download: z.boolean().optional().describe('Accepted for compatibility: export always saves the GIF to Downloads.'),
+      download: boolish.optional().describe('Accepted for compatibility: export always saves the GIF to Downloads.'),
     },
   }, async (a) => {
     const tab = typeof a.tabId === 'number' ? a.tabId : await defaultTab();
@@ -1191,18 +1275,20 @@ Actions:
     const out = [];
     let image = null;
     for (let i = 0; i < actions.length; i++) {
-      const tool = actions[i].tool;
-      let stepArgs = actions[i].args ?? actions[i].params ?? {};
+      const { tool, args: given, params, arguments: given2, ...beside } = actions[i];
+      let stepArgs = given ?? params ?? given2 ?? {};
       if (typeof stepArgs === 'string') {
         try {
           stepArgs = JSON.parse(stepArgs);
         } catch { /* reported by the tool's own validation */ }
       }
-      const args = { ...(a.tabId != null ? { tabId: a.tabId } : {}), ...stepArgs };
       if (!handlers[tool] || tool === 'browser_batch')
         return errorResult(`Step ${i + 1}: unknown tool "${tool}".`);
-      if (typeof args.tabId === 'string' && /^\d+$/.test(args.tabId))
-        args.tabId = Number(args.tabId);
+      // {tool, tabId, ref} with the arguments beside `args`: they count too.
+      const known = Object.fromEntries(Object.entries(beside).filter(([k]) => names[tool].knows(k)));
+      const { args } = names[tool].fix({ ...known, ...(stepArgs && typeof stepArgs === 'object' ? stepArgs : {}) });
+      if (args.tabId === undefined && a.tabId != null)
+        args.tabId = a.tabId;
       // Only the last step gets the "on screen now" summary after a navigation.
       suppressSummary = i < actions.length - 1;
       let r;
@@ -1245,6 +1331,10 @@ Actions:
         if (!jsTool.enabled)
           return { content: [{ type: 'text', text: `Error: ${jsUnavailable()}` }], isError: true };
       }
+      // Right names first: the SDK checks required arguments before run() sees the call.
+      const params = request?.params;
+      if (params && Object.hasOwn(names, params.name) && params.arguments)
+        request = { ...request, params: { ...params, arguments: names[params.name].fix(params.arguments).args } };
       return sdkCall(request, extra);
     });
   }
