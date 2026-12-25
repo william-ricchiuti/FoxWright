@@ -8,6 +8,7 @@ import { showActivity, hideActivity, dodgePill } from './overlay';
 import { watchSecrets, isSecretInput, heldLength } from './secrets';
 
 watchSecrets();
+(globalThis as any).__foxwrightDescribe = input.describe; // see armClickProbe in tools.js
 import { AGENT_WINDOW_MS, type Hooks } from './hooks';
 
 declare const browser: any;

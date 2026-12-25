@@ -9,7 +9,7 @@
 
 import { resolveRef, getRefPrefix } from './snapshot';
 import { isFoxwrightUi } from './overlay';
-import { isSecretInput } from './secrets';
+import { isSecretInput, ownText } from './secrets';
 import { looksLikeComposer, keyCombos } from './consequence';
 import { uiBaseline, uiSettle, uiNotes, rememberBaseline, lastUiAction, waitForEditableFocus } from './wait';
 
@@ -84,15 +84,17 @@ export function shadowOf(el: Element): ShadowRoot | null {
   return (el as any).openOrClosedShadowRoot ?? el.shadowRoot;
 }
 
+/** The background's click probe uses this too (__foxwrightDescribe): it compares where a click landed with what was aimed at. */
 export function describe(el: Element | null): string {
   if (!el)
     return 'nothing';
   const tag = el.tagName.toLowerCase();
   const id = el.id ? `#${el.id}` : '';
   const role = el.getAttribute('role');
-  const isPassword = isSecretInput(el);
+  // (Inside a rich editor that the page masks, every part is secret.)
+  const isPassword = isSecretInput(el) || isSecretInput(el.closest('[contenteditable]'));
   // textContent (not innerText): innerText forces layout of the whole subtree, and the focused element is often <body>.
-  const text = isPassword || tag === 'body' || tag === 'html' ? '' : (el.textContent || '').slice(0, 200);
+  const text = isPassword || tag === 'body' || tag === 'html' ? '' : ownText(el).slice(0, 200);
   const value = isPassword ? '' : (el as HTMLInputElement).value;
   const label = (el.getAttribute('aria-label') || text.trim() || value || el.getAttribute('title') || el.getAttribute('placeholder') || '').trim().replace(/\s+/g, ' ').slice(0, 60);
   return `<${tag}${id}${role ? ` role=${role}` : ''}>${label ? ` "${label}"` : ''}`;

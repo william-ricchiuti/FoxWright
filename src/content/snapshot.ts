@@ -167,7 +167,7 @@ function enrichEditors(nodes: any[]) {
  * checkbox behind a styled one) is not meant.
  */
 function isInert(n: any): boolean {
-  return !n.ref && INTERACTIVE_ROLES.has(n.role) && n.box?.width > 0 && n.box?.height > 0;
+  return !n.ref && n.disabled && INTERACTIVE_ROLES.has(n.role) && n.box?.width > 0 && n.box?.height > 0;
 }
 
 const INERT_NOTE = "(can't be clicked now)";
@@ -555,7 +555,7 @@ export function findElements(query: string) {
   };
   walk(json, '');
   scored.push(...hiddenMatches(scoreOf));
-  scored.sort((a, b) => b.score - a.score);
+  scored.sort((a, b) => b.score - a.score || Number(!a.node.ref) - Number(!b.node.ref));
   const best = scored.length ? scored[0].score : 0;
   const top = scored.filter(s => s.score >= Math.max(1, best * 0.5)).slice(0, 20);
 

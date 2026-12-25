@@ -2197,13 +2197,13 @@ export function clearApprovals() {
   approvedUploads.clear();
 }
 
-/* Injected (isolated world) by _click_arm / _click_check; self-contained. Descriptions follow the
-   content script's describe(): `<tag#id role=x> "label"`, without the values of password fields. */
+/* Injected (isolated world) by _click_arm / _click_check; self-contained. Descriptions are the
+   content script's own when it is there: `<tag#id role=x> "label"`, without the values of password fields. */
 function armClickProbe() {
   const g = globalThis;
   if (g.__foxwrightClickProbe)
     for (const t of ['pointerdown', 'mousedown']) removeEventListener(t, g.__foxwrightClickProbe.fn, true);
-  const describe = (el) => {
+  const describe = g.__foxwrightDescribe || ((el) => {
     const tag = el.tagName.toLowerCase();
     const role = el.getAttribute('role');
     // The page script's own test (same isolated world); the rest is for a page without that script.
@@ -2211,7 +2211,7 @@ function armClickProbe() {
     const text = secret || tag === 'body' || tag === 'html' ? '' : (el.textContent || '').slice(0, 200);
     const label = (el.getAttribute('aria-label') || text.trim() || (secret ? '' : el.value) || el.getAttribute('title') || el.getAttribute('placeholder') || '').trim().replace(/\s+/g, ' ').slice(0, 60);
     return `<${tag}${el.id ? `#${el.id}` : ''}${role ? ` role=${role}` : ''}>${label ? ` "${label}"` : ''}`;
-  };
+  });
   const probe = { hit: null, at: Date.now() };
   probe.fn = (e) => {
     if (!e.isTrusted || probe.hit || Date.now() - probe.at > 10000)

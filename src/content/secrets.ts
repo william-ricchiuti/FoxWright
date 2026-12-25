@@ -51,7 +51,7 @@ function labelledLikeSecret(el: Field): boolean {
     for (const l of Array.from(el.labels || []))
       parts.push(ownText(l));
     for (const id of (el.getAttribute('aria-labelledby') || '').split(/\s+/).filter(Boolean))
-      parts.push(ownText(el.ownerDocument.getElementById(id)));
+      parts.push(ownText((el.getRootNode() as Document | ShadowRoot).getElementById?.(id) || el.ownerDocument.getElementById(id)));
   } catch { /* detached */ }
   const texts = parts.map(p => (p || '').replace(/\s+/g, ' ').trim()).filter(Boolean);
   // The label of a text area can be a whole question ("What happened when you typed your
@@ -61,6 +61,9 @@ function labelledLikeSecret(el: Field): boolean {
   return texts.some(t => SECRET_LABEL.test(t) || (el.maxLength === 1 && DIGIT_BOX.test(t)));
 }
 
+// What the page itself says is something else: a hint in such a field's label ("we'll text you a
+// verification code") doesn't make it a secret. Its name or id still can.
+const ORDINARY = /(^|\s)(username|email|tel(-[a-z]+)*|cc-name|cc-exp(-month|-year)?|cc-type|postal-code)\s*$/i;
 const AUTOCOMPLETE = /(^|\s)(current-password|new-password|one-time-code|cc-number|cc-csc)(\s|$)/i;
 
 function cssMasked(el: Element): boolean {
@@ -92,7 +95,7 @@ export function isSecretInput(el: Element | null): boolean {
   }
   if (el instanceof HTMLInputElement && !TEXTLIKE.has(el.type))
     return false;
-  if (/password/i.test(el.getAttribute('autocomplete') || '') || AUTOCOMPLETE.test(el.getAttribute('autocomplete') || '') || namedLikeSecret(el) || labelledLikeSecret(el) || cssMasked(el)) {
+  if (/password/i.test(el.getAttribute('autocomplete') || '') || AUTOCOMPLETE.test(el.getAttribute('autocomplete') || '') || namedLikeSecret(el) || (!ORDINARY.test(el.getAttribute('autocomplete') || '') && labelledLikeSecret(el)) || cssMasked(el)) {
     seen.add(el);
     return true;
   }

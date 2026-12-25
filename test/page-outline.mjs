@@ -147,7 +147,29 @@ await test('card numbers, codes and masked fields are hidden under their usual n
   expect(!bad.length, bad.join('\n'));
 });
 
+await test('a password inside a web component stays hidden after "Show password", also when only its label says what it is', async () => {
+  const p = await page('<x-field></x-field>', (w, d) => {
+    d.querySelector('x-field').attachShadow({ mode: 'open' }).innerHTML = '<input id=a type=password name=q1 value="VALUE-1"><span id=l>Password</span><input name=q2 aria-labelledby=l value="VALUE-2">';
+  });
+  expect(!/VALUE/.test(await p.read()), await p.read());
+  p.d.querySelector('x-field').shadowRoot.getElementById('a').type = 'text';
+  const y = await p.read();
+  expect(!/VALUE/.test(y) && /\(secret value, 7 characters\)/.test(y), y);
+  p.close();
+});
+
+await test('describing an element prints no secret either: not a masked editor around it, not a text area in it', async () => {
+  const p = await page('<div id=ed contenteditable=true data-masked><p id=inside>VALUE-1</p></div><div id=around>Your key <textarea name=password>VALUE-1</textarea></div>');
+  const describe = p.w.__foxwrightDescribe;
+  const [inside, around] = ['inside', 'around'].map(id => describe(p.d.getElementById(id)));
+  expect(inside === '<p#inside>' && around === '<div#around> "Your key"', `${inside} ${around}`);
+  p.close();
+});
+
 const ORDINARY = [
+  '<label>Email (we will send a verification code) <input autocomplete=email value="VALUE-1"></label>',
+  '<label>Mobile number for one-time codes <input type=tel autocomplete="section-a shipping tel" value="VALUE-1"></label>',
+  '<label>Name on the credit card <input autocomplete=cc-name value="VALUE-1"></label>',
   ...['code', 'postalCode', 'postal_code', 'zipCode', 'postcode', 'countryCode', 'country_code', 'phoneCode', 'areaCode', 'promoCode', 'promo_code', 'couponCode', 'discountCode', 'referralCode', 'inviteCode', 'qrCode', 'barcode', 'colorCode', 'colour_code', 'hexCode', 'languageCode', 'productCode', 'sourceCode', 'author_code', 'passport', 'passenger', 'bypass', 'compass', 'spinner', 'shipping', 'mapping', 'otc_medicine', 'discard_notes', 'cardholder', 'cardName', 'card_note', 'postcard_no', 'dashboard_number', 'accountNote', 'loginName', 'authorName', 'confirmationCode', 'securityQuestionHint'].map(n => `<input name="${n}" value="VALUE-1">`),
   ...['Postal code', 'ZIP code', '5-digit ZIP code', 'Promo code', 'Enter code', 'Discount code', 'Country code', 'Area code', '3-digit area code', 'QR code', 'Colour code', '6-digit colour code', 'Code', 'Name on card', 'Digit grouping', 'Booking confirmation code'].map(l => `<label>${l} <input value="VALUE-1"></label>`),
   '<input placeholder="Enter code" value="VALUE-1">',
@@ -195,6 +217,14 @@ await test('so do the interactive and visible_only outlines, and only what is on
   const both = await p.read({ filter: 'interactive', visible_only: true });
   expect(/button "Back" \[ref=/.test(both) && /button "Place order"/.test(both) && !/Far below/.test(both), both);
   expect(![inter, vis, both].some(y => /box=/.test(y)), 'boxes are printed');
+  p.close();
+});
+
+await test('behind an open dialog, buttons that only can\'t be reached are not listed, and the dialog\'s own comes first', async () => {
+  const off = Array.from({ length: 25 }, (_, i) => `<button style="pointer-events:none" data-box="0,${i * 20},100,20">Delete</button>`).join('');
+  const p = await page(`<main>${off}<button disabled style="pointer-events:none">Delete</button></main><div role=dialog aria-label="Sure?"><button>Delete</button></div>`);
+  const lines = await p.find('Delete button');
+  expect(/^- button "Delete" \[ref=/.test(lines[0]) && lines.filter(l => /can't be clicked/.test(l)).length === 1, lines.join('\n'));
   p.close();
 });
 
