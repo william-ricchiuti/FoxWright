@@ -17,7 +17,28 @@ const port = server.address().port;
 let active = null; // the socket that owns the single session
 let sessionsCreated = 0;
 // A tiny model of one Firefox's browsing contexts, for the context-cache and input tests.
-const ff = { contexts: [], probe: new Map(), performed: [], onPerform: null };
+const ff = { contexts: [], probe: new Map(), performed: [], onPerform: null, held: new Set(), at: [0, 0], downAt: null, clicks: [], failAt: null };
+// Input state as in Firefox's remote/shared/webdriver/Actions.sys.mjs: what is held down stays held
+// between commands (a second press of it does nothing) until it is released or releaseActions.
+const button = b => `button ${b}`;
+const applyInput = (x) => {
+  if (ff.failAt?.(x))
+    throw ['unknown error', 'AbortError: Actor destroyed'];
+  if (x.type === 'pointerMove') {
+    if (x.x < 0 || x.y < 0 || x.x > 1000 || x.y > 800)
+      throw ['move target out of bounds', `Move target (${x.x}, ${x.y}) is out of bounds of viewport dimensions (1000, 800)`];
+    ff.at = [x.x, x.y];
+  } else if (x.type === 'keyDown') {
+    ff.held.add(x.value);
+  } else if (x.type === 'keyUp') {
+    ff.held.delete(x.value);
+  } else if (x.type === 'pointerDown' && !ff.held.has(button(x.button))) {
+    ff.held.add(button(x.button));
+    ff.downAt = ff.at;
+  } else if (x.type === 'pointerUp' && ff.held.delete(button(x.button))) {
+    ff.clicks.push({ down: ff.downAt, up: ff.at });
+  }
+};
 server.on('connection', (ws) => {
   ws.on('message', (data) => {
     const msg = JSON.parse(String(data));
@@ -26,11 +47,26 @@ server.on('connection', (ws) => {
       const list = msg.params.root ? ff.contexts.filter(c => c.context === msg.params.root) : ff.contexts;
       return ok({ contexts: list.map(c => ({ context: c.context, url: c.url, children: [] })) });
     }
+    if (msg.method === 'script.evaluate' && msg.params.expression.includes('innerWidth'))
+      return ok({ type: 'success', result: { type: 'string', value: '1000,800' } });
     if (msg.method === 'script.evaluate')
       return ok({ type: 'success', result: { type: 'string', value: ff.probe.get(msg.params.target.context) ?? null } });
     if (msg.method === 'input.performActions') {
       ff.performed.push(msg.params);
       ff.onPerform?.(msg.params, ws);
+      try {
+        for (let tick = 0; msg.params.actions.some(a => a.actions[tick]); tick++)
+          for (const a of msg.params.actions)
+            if (a.actions[tick])
+              applyInput(a.actions[tick]);
+      } catch ([error, message]) {
+        return ws.send(JSON.stringify({ type: 'error', id: msg.id, error, message }));
+      }
+      return ok({});
+    }
+    if (msg.method === 'input.releaseActions') {
+      for (const h of [...ff.held])
+        applyInput(h.startsWith('button ') ? { type: 'pointerUp', button: Number(h.slice(7)) } : { type: 'keyUp', value: h });
       return ok({});
     }
     if (msg.method === 'session.new') {
@@ -133,6 +169,31 @@ n = 0;
 ff.performed.length = 0;
 await bidi.scroll('work-tab-5', 10, 10, 0, 3000, async () => { if (++n === 4) throw new Error('paused'); }).catch(() => {});
 check(ff.performed.length === 3, 'Stop mid-scroll: the remaining wheel ticks are not sent', `wheel commands sent: ${ff.performed.length}`);
+
+// ---------- nothing stays held down after input that failed or was stopped ----------
+const T = 'work-tab-5';
+const far = ([x0, y0], [x1, y1]) => Math.hypot(x1 - x0, y1 - y0) > 300;
+const failed1 = await bidi.click(T, 1200, 5, { modifiers: 'ctrl' }).then(() => null, e => e);
+check(/out of bounds/.test(failed1?.message) && ff.held.size === 0, 'a ctrl+click outside the page fails, and Ctrl is not left held down for the next text', `error ${failed1?.message}, held ${[...ff.held].map(k => escape(k))}`);
+for (const [what, start, stop] of [
+  ['stopped right after the button went down', [100, 100], { guardAt: 2 }],
+  ['stopped after a few steps', [100, 100], { guardAt: 3 }],
+  ['started in the top left corner and stopped', [3, 3], { guardAt: 2 }],
+  ['that Firefox reports an error for', [100, 100], { fail: x => x.type === 'pointerMove' && x.duration === 20 && x.x > 150 }],
+]) {
+  Object.assign(ff, { clicks: [], failAt: stop.fail && (x => stop.fail(x)) });
+  let calls = 0;
+  const err = await bidi.drag(T, ...start, 400, 100, async () => { if (++calls === stop.guardAt) throw new Error('paused'); }).then(() => null, e => e);
+  ff.failAt = null;
+  check(err && /cut short/.test(err.message) && ff.held.size === 0 && ff.clicks.length === 1 && far(ff.clicks[0].down, ff.clicks[0].up),
+    `a drag ${what}: the button is let go, far from where it went down (there it would be a click)`, `error ${err?.message}, held ${[...ff.held]}, released ${JSON.stringify(ff.clicks)}`);
+}
+ff.clicks = [];
+await bidi.click(T, 50, 60);
+check(ff.clicks.length === 1 && String(ff.clicks[0].down) === '50,60', 'the next click after a failed drag is a real click', JSON.stringify(ff.clicks));
+ff.clicks = [];
+await bidi.drag(T, 10, 20, 300, 400);
+check(ff.clicks.length === 1 && String(ff.clicks[0].down) === '10,20' && String(ff.clicks[0].up) === '300,400', 'a drag that works still ends where it should', JSON.stringify(ff.clicks));
 
 await bidi.close();
 await new Promise(r => setTimeout(r, 100));

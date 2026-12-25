@@ -38,6 +38,10 @@ function parseModifiers(s) {
   return s.split('+').map(p => p.trim()).filter(Boolean).map(keyValue).filter(v => MODS.has(v));
 }
 
+const mouse = (actions) => [{ type: 'pointer', id: 'foxwright-mouse', parameters: { pointerType: 'mouse' }, actions }];
+
+const CUT_SHORT = ' (The drag was cut short: the mouse button was released part-way, so the page may have seen a partial drag.)';
+
 export class Bidi {
   constructor() {
     this.url = process.env.FOXWRIGHT_BIDI_URL || `ws://127.0.0.1:${process.env.FOXWRIGHT_BIDI_PORT || 9222}/session`;
@@ -155,7 +159,7 @@ export class Bidi {
     });
   }
 
-  cmd(method, params) {
+  cmd(method, params, ms = 20000) {
     return new Promise((resolve, reject) => {
       if (!this.ws)
         return reject(new Error('BiDi not connected'));
@@ -165,7 +169,7 @@ export class Bidi {
           this.pending.delete(id);
           reject(new Error(`BiDi ${method} timed out`));
         }
-      }, 20000);
+      }, ms);
       this.pending.set(id, {
         resolve: (v) => { clearTimeout(timer); resolve(v); },
         reject: (e) => { clearTimeout(timer); reject(e); },
@@ -269,8 +273,34 @@ export class Bidi {
     return t.contexts?.[0]?.url;
   }
 
-  perform(context, actions) {
-    return this.cmd('input.performActions', { context, actions });
+  /** Sends input. If Firefox reports an error part-way, whatever is still held down is let go (`dragFrom`: see letGo). */
+  async perform(context, actions, dragFrom) {
+    try {
+      return await this.cmd('input.performActions', { context, actions });
+    } catch (e) {
+      await this.letGo(context, dragFrom);
+      throw e;
+    }
+  }
+
+  /**
+   * Let go of every key and mouse button still held in this context. Firefox remembers them between
+   * commands: after a ctrl+click that failed, the next text would arrive as Ctrl+letter shortcuts,
+   * and with the button still down the next click would do nothing.
+   * releaseActions lets go of the button where the pointer is. For a drag cut short that may still
+   * be the button or link it started on, and down plus up on one element is a click: so the pointer
+   * first moves to the corner of the page farthest from `dragFrom` ([x, y], the start of the drag).
+   */
+  async letGo(context, dragFrom) {
+    if (!this.ws)
+      return; // the session is over, and its input state with it
+    if (dragFrom) {
+      const size = await this.cmd('script.evaluate', { expression: 'innerWidth + "," + innerHeight', target: { context, sandbox: 'foxwright' }, awaitPromise: false, resultOwnership: 'none' }, 3000).catch(() => null);
+      const [w, h] = (/^(\d+),(\d+)$/.exec(size?.result?.value) || [0, 1, 1]).slice(1).map(Number);
+      const away = [dragFrom[0] < w / 2 ? w - 1 : 0, dragFrom[1] < h / 2 ? h - 1 : 0];
+      await this.cmd('input.performActions', { context, actions: mouse([{ type: 'pointerMove', x: away[0], y: away[1], origin: 'viewport', duration: 0 }, { type: 'pointerUp', button: 0 }]) }, 3000).catch(() => {});
+    }
+    await this.cmd('input.releaseActions', { context }, 3000).catch(() => {});
   }
 
   // ---------- navigation events ----------
@@ -338,7 +368,7 @@ export class Bidi {
     const pointer = [{ type: 'pointerMove', x, y, origin: 'viewport', duration: 0 }];
     for (let i = 0; i < count; i++)
       pointer.push({ type: 'pointerDown', button }, { type: 'pointerUp', button });
-    const actions = [{ type: 'pointer', id: 'foxwright-mouse', parameters: { pointerType: 'mouse' }, actions: pointer }];
+    const actions = mouse(pointer);
     if (mods.length) {
       const keys = [...mods.map(v => ({ type: 'keyDown', value: v })), ...pointer.map(() => ({ type: 'pause' })), ...mods.reverse().map(v => ({ type: 'keyUp', value: v }))];
       actions[0].actions = [...mods.map(() => ({ type: 'pause' })), ...pointer];
@@ -348,13 +378,14 @@ export class Bidi {
   }
 
   async hover(context, x, y) {
-    await this.perform(context, [{ type: 'pointer', id: 'foxwright-mouse', parameters: { pointerType: 'mouse' }, actions: [{ type: 'pointerMove', x: Math.round(x), y: Math.round(y), origin: 'viewport', duration: 0 }] }]);
+    await this.perform(context, mouse([{ type: 'pointerMove', x: Math.round(x), y: Math.round(y), origin: 'viewport', duration: 0 }]));
   }
 
   /**
    * A drag in a few steps, with `guard` (async; throws to stop: Stop pressed, page moved) before
-   * each. If it stops part-way, the button is released where the pointer is, so the page isn't
-   * left with a button held down, and the error says the drag was cut short.
+   * each. If it stops part-way, or Firefox reports an error, the button is let go away from where the
+   * drag started (see letGo), so the page isn't left with a button held down and doesn't get a
+   * click, and the error says the drag was cut short.
    */
   async drag(context, sx, sy, ex, ey, guard = async () => {}) {
     const steps = 12;
@@ -363,18 +394,20 @@ export class Bidi {
     for (let i = 1; i <= steps; i += 4)
       parts.push([i, i + 1, i + 2, i + 3].filter(k => k <= steps).map(k => move(k, 20)));
     parts[parts.length - 1].push({ type: 'pointerUp', button: 0 });
-    const pointer = (actions) => [{ type: 'pointer', id: 'foxwright-mouse', parameters: { pointerType: 'mouse' }, actions }];
     for (let i = 0; i < parts.length; i++) {
       try {
         await guard();
       } catch (e) {
         if (i > 0) {
-          await this.perform(context, pointer([{ type: 'pointerUp', button: 0 }])).catch(() => {});
-          e.message = `${e.message} (The drag was cut short: the mouse button was released part-way, so the page may have seen a partial drag.)`;
+          await this.letGo(context, [sx, sy]);
+          e.message += CUT_SHORT;
         }
         throw e;
       }
-      await this.perform(context, pointer(parts[i]));
+      await this.perform(context, mouse(parts[i]), [sx, sy]).catch((e) => {
+        e.message += CUT_SHORT;
+        throw e;
+      });
     }
   }
 
