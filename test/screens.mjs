@@ -148,6 +148,25 @@ await test('popup: an approval that appears while a ✕ has focus leaves focus o
   expect(rows(w).length === 3 && w.document.activeElement.title === 'Revoke https://n.test', w.document.activeElement.outerHTML);
 });
 
+await test('a refused click on a read-only site: what the agent tells the person to do really works', async () => {
+  const C = 'https://club.test';
+  ff.addTab(3, `${C}/`);
+  ff.onWindow = (x) => { ff.onWindow = () => {}; ff.answer(x, 'always', true); };
+  await click(3); // approved for reading only
+  nextAnswer('deny');
+  await click(3); // asked once to allow clicking: no
+  const windows = ff.windows.length;
+  const { error } = await click(3);
+  expect(ff.windows.length === windows && /reading only/.test(error), 'it should not ask again by itself: ' + error);
+  expect(/remove the site with ✕ in the Foxwright toolbar popup; Foxwright then asks again/.test(error), 'the advice: ' + error);
+  const w = await openPage('popup', fromPopup);
+  revoke(w, C).click();
+  await sleep(30);
+  nextAnswer('once');
+  const r = await click(3);
+  expect(ff.windows.length === windows + 1 && !r.error, `after removing the site: ${ff.windows.length - windows} windows, ${r.error}`);
+});
+
 // ---- the permission window ----
 const QUESTION = {
   site: { type: 'site', origin: BANK, tabTitle: 'Bank' },

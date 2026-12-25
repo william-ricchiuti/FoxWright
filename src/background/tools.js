@@ -382,7 +382,7 @@ async function confirmReadOnlyRequest(tab, url, what, known = !['back', 'forward
   }
   if (a === 'timeout')
     throw new Error(`Waiting for the user to allow ${where} timed out. Ask the user to answer the Foxwright window, then try again.`);
-  throw new Error(`The user did not allow ${where}. ${o} is approved for reading only, and opening pages there needs the user's OK each time (it sends a request with their cookies). Read the page that is open, or ask the user to give the site full access in the Foxwright toolbar popup.`);
+  throw new Error(`The user did not allow ${where}. ${o} is approved for reading only, and opening pages there needs the user's OK each time (it sends a request with their cookies). Read the page that is open, or ask the user. To give the site full access, they remove it with ✕ in the Foxwright toolbar popup; Foxwright then asks again.`);
 }
 
 const REFETCH_MS = 30000;

@@ -406,7 +406,7 @@ function grant(origin, answer, level) {
 }
 
 export function readOnlyError(origin, declined) {
-  return new Error(`${origin} is approved for reading only, so Foxwright won't click, type, fill in forms, upload files or run scripts there${declined ? ' (the user declined to allow it)' : ''}. You can still read it: read_page, find, get_page_text, screenshots, scrolling and navigation work. If you need to act on this site, ask the user; they can change its access in the Foxwright toolbar popup.`);
+  return new Error(`${origin} is approved for reading only, so Foxwright won't click, type, fill in forms, upload files or run scripts there${declined ? ' (the user declined to allow it)' : ''}. You can still read it: read_page, find, get_page_text, screenshots, scrolling and navigation work. If you need to act on this site, ask the user. To allow it, they remove the site with ✕ in the Foxwright toolbar popup; Foxwright then asks again.`);
 }
 
 function notAllowedError(origin, answer) {
