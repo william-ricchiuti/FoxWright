@@ -28,6 +28,7 @@ export function fakeFirefox({ local = {}, managed = {} } = {}) {
     tabs: new Map(), // id -> tab
     frames: new Map(), // tab id -> [{ frameId, parentFrameId, url }]
     windows: [], // permission windows opened, newest last
+    sent: [], // messages to the helper
     calls: [], // [api name, ...arguments] of the calls worth checking
     zoom: 1,
     onContent: async () => ({ ok: true, result: true }), // answers content-script messages
@@ -66,7 +67,7 @@ export function fakeFirefox({ local = {}, managed = {} } = {}) {
       id: 'foxwright-test', getURL: p => `moz-extension://test/${p}`, getBrowserInfo: async () => ({ name: 'Firefox', version: '160.0' }),
       connectNative: () => ({
         onMessage: fromHelper, onDisconnect: ev('disconnect'), disconnect() {},
-        postMessage: (m) => { waiting.get(m.id)?.(m); waiting.delete(m.id); },
+        postMessage: (m) => { ff.sent.push(m); waiting.get(m.id)?.(m); waiting.delete(m.id); },
       }),
       onMessage: ev('message'), onStartup: ev('startup'), onInstalled: ev('installed'), onSuspend: ev('suspend'), onUpdateAvailable: ev('update'),
     },

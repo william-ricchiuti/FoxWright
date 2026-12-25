@@ -81,6 +81,28 @@ await test('a call the AI client gives up on: the page is told, and its window i
   expect(r?.error && acted().length === 1, `the click still waits on its window, or went on: ${page.log}`);
 });
 
+await test('giving up on a read closes its own question, not the one of a click beside it', async () => {
+  fresh();
+  ff.addTab(7, 'https://new.test/');
+  let seen = windows(null);
+  const alone = ff.call('read_network_requests', { tabId: 7 });
+  await soon(() => seen.length, 'no window opened');
+  ff.helperSays({ type: 'cancel', id: alone.id });
+  expect((await Promise.race([alone, sleep(5000).then(() => null)]))?.error, 'the read still waits on its window');
+  page.conseq = PAY;
+  seen = windows(null);
+  const click = ff.call('computer', { tabId: 1, action: 'left_click', ref: 'e1' });
+  await soon(() => seen.length, 'no window opened');
+  page.hold.console = new Promise(() => {});
+  const read = ff.call('read_console_messages', { tabId: 1 });
+  await soon(() => page.log.includes('console'), 'the read never started');
+  ff.helperSays({ type: 'cancel', id: read.id });
+  await sleep(20);
+  await ff.answer(seen[0], 'once');
+  const r = await click;
+  expect(!r.error && acted().length === 2, `the click's question was closed: ${r.error}`);
+});
+
 await test('Stop at the same moment as Allow: nothing is pressed', async () => {
   fresh();
   page.conseq = PAY;

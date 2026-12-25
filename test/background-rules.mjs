@@ -89,6 +89,77 @@ for (const beside of [null, 'read_console_messages', 'read_network_requests']) {
   });
 }
 
+await test('the MCP server hears of Stop at once, also when the settings cannot be saved', async () => {
+  const { set } = browser.storage.local;
+  let fail;
+  browser.storage.local.set = () => new Promise((_, rej) => { fail = () => rej(new Error('disk full')); });
+  ff.sent.length = 0;
+  const stop = Promise.allSettled(ff.stop());
+  await sleep(20);
+  const told = ff.sent.some(m => m.event === 'paused'); // while the disk is still busy
+  fail();
+  await stop;
+  browser.storage.local.set = set;
+  await Promise.all(ff.resume());
+  expect(told, `sent: ${JSON.stringify(ff.sent)}`);
+});
+
+await test('Stop reaches a tab that was dragged out of the group while a command ran in it', async () => {
+  let release;
+  page.typing = new Promise((r) => { release = r; });
+  page.log = [];
+  ff.addTab(3, 'https://a.test/');
+  const typing = ff.call('computer', { tabId: 3, action: 'type', text: 'hello' });
+  for (let i = 0; i < 200 && !page.log.includes('type'); i++)
+    await sleep(5);
+  ff.tabs.get(3).groupId = -1;
+  await Promise.all(ff.events.message.fire({ kind: 'status' }, { id: 'foxwright-test', url: 'moz-extension://test/popup/popup.html' })); // looks at the group again
+  const told = [];
+  ff.onContent = async (id, m) => { told.push(`${id} ${m.cmd}`); return pageAnswers(id, m); };
+  await Promise.all(ff.stop());
+  await Promise.all(ff.resume());
+  release();
+  await typing;
+  ff.onContent = pageAnswers;
+  ff.tabs.delete(3);
+  expect(told.includes('3 cancel'), `told: ${told}`);
+});
+
+await test('Stop while a command is sent again to a page that is still loading: it is not sent', async () => {
+  let gone = false;
+  ff.onContent = async (id, m) => {
+    if (m.cmd === 'type' && !page.log.includes('type'))
+      gone = true; // the page reloaded just before the command
+    const r = await pageAnswers(id, m);
+    if (gone)
+      throw new Error('Could not establish connection. Receiving end does not exist.');
+    return r;
+  };
+  const inject = browser.scripting.executeScript;
+  let loading = false, loaded;
+  browser.scripting.executeScript = async (o) => {
+    if (gone && o.files?.includes('content/content.js')) {
+      loading = true;
+      await new Promise((r) => { loaded = r; });
+      gone = false;
+    }
+    return inject(o);
+  };
+  page.typing = null;
+  page.log = [];
+  const typing = ff.call('computer', { tabId: 1, action: 'type', text: 'hello' });
+  for (let i = 0; i < 200 && !loading; i++)
+    await sleep(5);
+  expect(loading, 'the page script was not put back, so this proves nothing');
+  await Promise.all(ff.stop());
+  await Promise.all(ff.resume());
+  loaded();
+  const r = await typing;
+  ff.onContent = pageAnswers;
+  browser.scripting.executeScript = inject;
+  expect(/paused/.test(r.error) && page.log.filter(c => c === 'type').length === 1, `page got ${page.log}; ${r.error || r.text}`);
+});
+
 await test('typing that takes too long is stopped in the page, and the error says part of it may be done', async () => {
   const real = globalThis.setTimeout;
   globalThis.setTimeout = (f, ms, ...a) => real(f, ms === 30000 ? 200 : ms, ...a); // 30 s limit, sooner

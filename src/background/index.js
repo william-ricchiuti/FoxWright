@@ -58,8 +58,10 @@ onRequest(async (tool, args, ctl) => {
         const since = Date.now();
         // Close the windows this call waits on (not other calls'), and stop the page's input loop.
         ctl.onCancel = () => {
-          abandonPrompts(tabId, since);
-          if (tabId !== null && !UNQUEUED.has(tool)) // (an unqueued read runs beside another call's input)
+          // An unqueued read runs beside another call's action: that one's windows and input aren't its to end.
+          if (!UNQUEUED.has(tool) || !state.live.has(tabId))
+            abandonPrompts(tabId, since);
+          if (tabId !== null && !UNQUEUED.has(tool))
             browser.tabs.sendMessage(tabId, { foxwright: true, cmd: 'cancel' }).catch(() => {});
         };
       }
@@ -206,15 +208,21 @@ async function openProblemReport() {
 async function pauseAgent() {
   state.paused = true;
   state.pauseGen++; // what was approved before this Stop stays stopped, even after Resume
+  // First, before anything that can wait or fail: real input ends only when the MCP server hears this.
+  try {
+    send({ type: 'event', event: 'paused' });
+  } catch { /* the helper has just gone; the rest of Stop still has to happen */ }
   clearApprovals();
   // Stop work already in progress, not just new commands: open permission windows are denied
   // and content scripts abandon typing/drag loops at their next step.
   denyAllPrompts();
-  for (const id of state.groupTabIds)
+  for (const id of new Set([...state.groupTabIds, ...state.live.keys()])) // also a tab dragged out of the group mid-action
     browser.tabs.sendMessage(id, { foxwright: true, cmd: 'cancel' }).catch(() => {});
-  await saveSettings();
-  await updateBadge();
-  send({ type: 'event', event: 'paused' });
+  try {
+    await saveSettings();
+  } finally {
+    await updateBadge();
+  }
 }
 
 browser.runtime.onMessage.addListener(async (msg, sender) => {

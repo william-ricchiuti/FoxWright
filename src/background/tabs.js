@@ -808,6 +808,7 @@ export async function sendContent(tabId, frameId, cmd, args = {}, timeoutMs = 30
     const m = String(e?.message || e);
     if (/Receiving end does not exist|Could not establish connection/i.test(m)) {
       await ensureContent(tabId, frameId);
+      assertLive(tabId); // that may have waited for the page to load
       r = await deliver(tabId, frameId, msg, timeoutMs);
     } else {
       throw e;
