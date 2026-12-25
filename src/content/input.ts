@@ -9,8 +9,8 @@
 
 import { resolveRef, getRefPrefix } from './snapshot';
 import { isFoxwrightUi } from './overlay';
-import { isSecretInput } from './secrets';
-import { looksLikeComposer } from './consequence';
+import { isSecretInput, ownText } from './secrets';
+import { looksLikeComposer, keyCombos } from './consequence';
 import { uiBaseline, uiSettle, uiNotes, rememberBaseline, lastUiAction, waitForEditableFocus } from './wait';
 
 declare const browser: any;
@@ -84,28 +84,30 @@ export function shadowOf(el: Element): ShadowRoot | null {
   return (el as any).openOrClosedShadowRoot ?? el.shadowRoot;
 }
 
+/** The background's click probe uses this too (__foxwrightDescribe): it compares where a click landed with what was aimed at. */
 export function describe(el: Element | null): string {
   if (!el)
     return 'nothing';
   const tag = el.tagName.toLowerCase();
   const id = el.id ? `#${el.id}` : '';
   const role = el.getAttribute('role');
-  const isPassword = isSecretInput(el);
+  // (Inside a rich editor that the page masks, every part is secret.)
+  const isPassword = isSecretInput(el) || isSecretInput(el.closest('[contenteditable]'));
   // textContent (not innerText): innerText forces layout of the whole subtree, and the focused element is often <body>.
-  const text = tag === 'body' || tag === 'html' ? '' : (el.textContent || '').slice(0, 200);
+  const text = isPassword || tag === 'body' || tag === 'html' ? '' : ownText(el).slice(0, 200);
   const value = isPassword ? '' : (el as HTMLInputElement).value;
   const label = (el.getAttribute('aria-label') || text.trim() || value || el.getAttribute('title') || el.getAttribute('placeholder') || '').trim().replace(/\s+/g, ' ').slice(0, 60);
   return `<${tag}${id}${role ? ` role=${role}` : ''}>${label ? ` "${label}"` : ''}`;
 }
 
-const TEXT_INPUT_TYPES = new Set(['text', 'search', 'email', 'url', 'tel', 'password', 'number', '']);
+const TEXT_INPUT_TYPES = new Set(['text', 'search', 'email', 'url', 'tel', 'password', 'number']);
 
 function isTextField(el: Element | null): el is HTMLInputElement | HTMLTextAreaElement {
   if (!el)
     return false;
   if (el instanceof HTMLTextAreaElement)
     return true;
-  return el instanceof HTMLInputElement && TEXT_INPUT_TYPES.has((el.getAttribute('type') || '').toLowerCase());
+  return el instanceof HTMLInputElement && TEXT_INPUT_TYPES.has(el.type); // (a type the browser doesn't know, like "phone", reads as "text")
 }
 
 function isContentEditable(el: Element | null): el is HTMLElement & { isContentEditable: true } {
@@ -212,8 +214,17 @@ function isInViewport(r: DOMRect) {
   return r.bottom > 0 && r.right > 0 && r.top < innerHeight && r.left < innerWidth;
 }
 
+/** Is this point of `el` cut off by a box around it that scrolls or clips (a long menu, a table)? */
+function clippedAt(el: Element, x: number, y: number) {
+  return chain(el).slice(1).some((e) => {
+    const cs = getComputedStyle(e), r = e.getBoundingClientRect();
+    return e !== document.body && e !== document.documentElement
+      && (/(auto|scroll|hidden|clip)/.test(cs.overflowX) && (x < r.left || x > r.right) || /(auto|scroll|hidden|clip)/.test(cs.overflowY) && (y < r.top || y > r.bottom));
+  });
+}
+
 /** Scroll a ref'd element into view and pick a point on it that actually hits it. */
-export function pointForRef(ref: string): { el: Element; x: number; y: number; covered: Element | null } {
+export function pointForRef(ref: string, scrolled = false): { el: Element; x: number; y: number; covered: Element | null } {
   const el = resolveRef(ref);
   let r = el.getBoundingClientRect();
   if (!isInViewport(r) || r.top < 0 || r.bottom > innerHeight)
@@ -234,6 +245,11 @@ export function pointForRef(ref: string): { el: Element; x: number; y: number; c
       return { el, x, y, covered: null };
     if (!covered)
       covered = hit;
+  }
+  // In the window, but out of sight in its own list: what lies at that spot is something else.
+  if (!scrolled && clippedAt(el, candidates[0][0], candidates[0][1])) {
+    el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' as ScrollBehavior });
+    return pointForRef(ref, true);
   }
   return { el, x: candidates[0][0], y: candidates[0][1], covered };
 }
@@ -319,8 +335,13 @@ function openInNewTabIntent(el: Element, mods: Mods, button: number): string | n
   return newTab ? href : null;
 }
 
-/** Dispatch a full click sequence on `target` at (x, y). */
-export function clickTarget(target: Element, x: number, y: number, opts: ClickOpts = {}) {
+/** Is `el` a disabled form control, or inside one? Firefox swallows a person's click there, but lets
+ *  synthetic events through to the page's handlers. */
+export const isOff = (el: Element) => !!el.closest('button, input, select, textarea')?.matches(':disabled');
+
+/** Dispatch a full click sequence on `target` at (x, y). It runs in one go, except that the page gets
+ *  to react between the clicks of a double or triple click. */
+export async function clickTarget(target: Element, x: number, y: number, opts: ClickOpts = {}) {
   const mods = opts.mods || NO_MODS;
   const button = opts.button === 'right' ? 2 : opts.button === 'middle' ? 1 : 0;
   const buttonsMask = button === 2 ? 2 : button === 1 ? 4 : 1;
@@ -334,6 +355,20 @@ export function clickTarget(target: Element, x: number, y: number, opts: ClickOp
   gesture(true);
   try {
   for (let i = 1; i <= count; i++) {
+    if (i > 1) {
+      const was = describe(target);
+      await tick();
+      // The page may have drawn the element anew. The next click goes to the same control or to
+      // nothing: what took its place may do something else.
+      if (!target.isConnected) {
+        notes.push(`${was} was gone after click ${i - 1}, so it was not clicked again.`);
+        break;
+      }
+    }
+    if (isOff(target)) {
+      notes.push(i > 1 ? `${describe(target)} became disabled after click ${i - 1}, so it was not clicked again.` : `${describe(target)} is disabled, so nothing was pressed.`);
+      break;
+    }
     const downOk = fire(target, new PointerEvent('pointerdown', mouseInit(x, y, mods, button, buttonsMask, i) as any));
     let mdOk = true;
     if (downOk)
@@ -366,6 +401,10 @@ export function clickTarget(target: Element, x: number, y: number, opts: ClickOp
     }
     if (mdOk && button === 0 && i >= 2)
       selectAtPoint(target, x, y, i === 2 ? 'word' : 'block'); // default action of double/triple click
+    if (isOff(target)) {
+      notes.push(`${describe(target)} became disabled as it was pressed, so it was not clicked.`);
+      break;
+    }
     fire(pointerTarget(target), new PointerEvent('pointerup', mouseInit(x, y, mods, button, 0, i) as any));
     fire(pointerTarget(target), new MouseEvent('mouseup', mouseInit(x, y, mods, button, 0, i)));
 
@@ -392,7 +431,7 @@ export function clickTarget(target: Element, x: number, y: number, opts: ClickOp
         window.removeEventListener('click', guard);
       if (!clickOk && !openUrl)
         prevented = true;
-      if (i === 2)
+      if (i === 2 && !isOff(target))
         fire(target, new MouseEvent('dblclick', mouseInit(x, y, mods, 0, 0, 2)));
     } else if (button === 1) {
       fire(target, new MouseEvent('auxclick', mouseInit(x, y, mods, 1, 0, i)));
@@ -467,8 +506,10 @@ export async function click(args: { x?: number; y?: number; ref?: string; button
   }
   if (!target)
     throw new Error(`There is no element at (${Math.round(x)}, ${Math.round(y)}).`);
+  if (isOff(target))
+    throw new Error(`${describe(target)} is disabled, so clicking it does nothing. Something else on the page may have to be filled in or finish first.`);
   const base = uiBaseline(target);
-  const res = clickTarget(target, x, y, { button: args.button, clickCount: args.clickCount, mods });
+  const res = await clickTarget(target, x, y, { button: args.button, clickCount: args.clickCount, mods });
   res.notes.unshift(...notes);
   // A click that loads another page needs no report on popups; for the rest, say what opened.
   if (res.mayNavigate !== 'likely' && !res.openUrl) {
@@ -602,27 +643,59 @@ const KEYS: Record<string, [string, number]> = {
   ArrowUp: ['ArrowUp', 38], ArrowDown: ['ArrowDown', 40], ArrowLeft: ['ArrowLeft', 37], ArrowRight: ['ArrowRight', 39],
   Home: ['Home', 36], End: ['End', 35], PageUp: ['PageUp', 33], PageDown: ['PageDown', 34], ' ': ['Space', 32],
   Insert: ['Insert', 45], Shift: ['ShiftLeft', 16], Control: ['ControlLeft', 17], Alt: ['AltLeft', 18], Meta: ['MetaLeft', 91],
-  CapsLock: ['CapsLock', 20], ContextMenu: ['ContextMenu', 93],
+  CapsLock: ['CapsLock', 20], ContextMenu: ['ContextMenu', 93], NumLock: ['NumLock', 144], ScrollLock: ['ScrollLock', 145],
+  Pause: ['Pause', 19], PrintScreen: ['PrintScreen', 44], Clear: ['NumpadClear', 12], Help: ['Help', 6], AltGraph: ['AltRight', 225],
 };
-for (let i = 1; i <= 12; i++) KEYS['F' + i] = ['F' + i, 111 + i];
+for (let i = 1; i <= 24; i++) KEYS['F' + i] = ['F' + i, 111 + i];
+
+// Punctuation on a US keyboard, unshifted and shifted: Firefox's own key codes (dom/webidl/KeyEvent.webidl),
+// where - = and ; differ from other browsers. Pages filter by them ("only digits and a dot").
+const SHIFTED = new Set<string>();
+for (const [chars, code, keyCode] of [
+  ['.>', 'Period', 190], [',<', 'Comma', 188], ['/?', 'Slash', 191], ['-_', 'Minus', 173], ['=+', 'Equal', 61], [';:', 'Semicolon', 59], [`'"`, 'Quote', 222],
+  ['[{', 'BracketLeft', 219], [']}', 'BracketRight', 221], ['\\|', 'Backslash', 220], ['`~', 'Backquote', 192],
+  ...[...')!@#$%^&*('].map((c, i) => [i + c, 'Digit' + i, 48 + i]),
+] as [string, string, number][]) {
+  if (!/\d/.test(chars[0]))
+    KEYS[chars[0]] = [code, keyCode];
+  KEYS[chars[1]] = [code, keyCode];
+  SHIFTED.add(chars[1]);
+}
 
 const KEY_ALIASES: Record<string, string> = {
   enter: 'Enter', return: 'Enter', tab: 'Tab', escape: 'Escape', esc: 'Escape', backspace: 'Backspace', delete: 'Delete', del: 'Delete',
   up: 'ArrowUp', down: 'ArrowDown', left: 'ArrowLeft', right: 'ArrowRight', arrowup: 'ArrowUp', arrowdown: 'ArrowDown', arrowleft: 'ArrowLeft', arrowright: 'ArrowRight',
   home: 'Home', end: 'End', pageup: 'PageUp', pagedown: 'PageDown', page_up: 'PageUp', page_down: 'PageDown', space: ' ', spacebar: ' ', insert: 'Insert',
-  shift: 'Shift', ctrl: 'Control', control: 'Control', alt: 'Alt', option: 'Alt', cmd: 'Meta', meta: 'Meta', command: 'Meta', super: 'Meta', win: 'Meta',
-  capslock: 'CapsLock', menu: 'ContextMenu',
+  shift: 'Shift', ctrl: 'Control', control: 'Control', alt: 'Alt', option: 'Alt', cmd: 'Meta', meta: 'Meta', command: 'Meta', super: 'Meta', win: 'Meta', windows: 'Meta', opt: 'Alt',
+  menu: 'ContextMenu', numpadenter: 'Enter', pgup: 'PageUp', pgdn: 'PageDown', pgdown: 'PageDown', plus: '+',
 };
+for (const k of Object.keys(KEYS))
+  KEY_ALIASES[k.toLowerCase()] ??= k;
 
 export function normalizeKey(k: string): string {
-  if (k.length === 1)
+  if (Array.from(k).length === 1)
     return k;
-  const a = KEY_ALIASES[k.toLowerCase()];
-  if (a)
-    return a;
-  if (/^f\d{1,2}$/i.test(k))
-    return k.toUpperCase();
-  return k;
+  if (Object.hasOwn(KEY_ALIASES, k.toLowerCase()))
+    return KEY_ALIASES[k.toLowerCase()];
+  if (/^(Media|Audio|Browser|Launch)[A-Z]\w*$/.test(k)) // a page may listen for a keyboard's media keys
+    return k;
+  throw new Error(`Unknown key ${JSON.stringify(k.slice(0, 40))}, so nothing was pressed. Use names like Enter, Tab, Escape, PageDown, ArrowLeft or F5, or a single character, joined with "+" ("ctrl+a") and separated by spaces. To enter text, use the type action.`);
+}
+
+/** The keys of one combo: "ctrl+shift+a", or "+" and "ctrl++" for the plus key. */
+function comboParts(combo: string): string[] {
+  const parts = combo.split('+').filter(p => p !== '');
+  return combo === '+' || combo.endsWith('++') ? [...parts, '+'] : parts;
+}
+
+/** The key presses that `text` asks for. Throws on a name that isn't a key, before anything is pressed. */
+export function checkKeys(text: string): string[] {
+  const combos = keyCombos(text);
+  if (!combos.length)
+    throw new Error('No key was given, so nothing was pressed. Example: "Enter" or "ctrl+a".');
+  for (const c of combos)
+    comboParts(c).forEach(normalizeKey);
+  return combos;
 }
 
 function keyInfo(key: string): { code: string; keyCode: number } {
@@ -645,7 +718,7 @@ function keyEvent(type: string, key: string, mods: Mods, repeat = false) {
   const charCode = type === 'keypress' && printable ? key.charCodeAt(0) : (type === 'keypress' && key === 'Enter' ? 13 : 0);
   const init: any = {
     key, code, bubbles: true, cancelable: true, composed: true, view: window, repeat,
-    ctrlKey: mods.ctrl, shiftKey: mods.shift, altKey: mods.alt, metaKey: mods.meta,
+    ctrlKey: mods.ctrl, shiftKey: mods.shift || SHIFTED.has(key), altKey: mods.alt, metaKey: mods.meta,
     keyCode: type === 'keypress' ? charCode : keyCode, charCode, which: type === 'keypress' ? charCode : keyCode,
   };
   return new KeyboardEvent(type, init);
@@ -656,8 +729,19 @@ function imeKeyEvent(type: string) {
   return new KeyboardEvent(type, { key: 'Unidentified', code: '', keyCode: 229, which: 229, bubbles: true, cancelable: true, composed: true, view: window } as any);
 }
 
-function tabbables(): HTMLElement[] {
-  const all = Array.from(document.querySelectorAll<HTMLElement>(FOCUSABLE)).filter(el => {
+/** Every element of the page in document order, also those inside web components. */
+function allElements(root: Document | ShadowRoot = document, out: Element[] = []): Element[] {
+  for (const e of Array.from(root.querySelectorAll('*'))) {
+    out.push(e);
+    const inner = shadowOf(e);
+    if (inner)
+      allElements(inner, out);
+  }
+  return out;
+}
+
+function tabbables(page: Element[]): HTMLElement[] {
+  const all = (page.filter(e => e.matches(FOCUSABLE)) as HTMLElement[]).filter(el => {
     const ti = el.getAttribute('tabindex');
     if (ti !== null && parseInt(ti) < 0)
       return false;
@@ -676,29 +760,38 @@ function tabbables(): HTMLElement[] {
   return [...positive, ...zero];
 }
 
-function scrollTargetFor(el: Element | null): Element {
-  let e: Element | null = el;
-  while (e && e !== document.body && e !== document.documentElement) {
+/** What can scroll under `el` along one axis, nearest first; the page itself comes last. */
+function scrollersFor(el: Element | null, vertical: boolean): Element[] {
+  const page = document.scrollingElement || document.documentElement;
+  const out: Element[] = [];
+  for (let e = el; e && e !== page && e !== document.documentElement; e = e.assignedSlot || e.parentElement || ((e.getRootNode() as ShadowRoot).host ?? null)) {
+    // <body>'s overflow belongs to the page as a whole, unless <html> has one of its own.
+    if (e === document.body && getComputedStyle(document.documentElement).overflowY === 'visible')
+      break;
     const cs = getComputedStyle(e);
-    if (/(auto|scroll|overlay)/.test(cs.overflowY + cs.overflowX) && (e.scrollHeight > e.clientHeight + 1 || e.scrollWidth > e.clientWidth + 1))
-      return e;
-    e = e.parentElement || ((e.getRootNode() as ShadowRoot).host ?? null);
+    // One axis at a time: a wide table has overflow-y "auto" too, but nothing to scroll that way.
+    if (vertical ? /(auto|scroll|overlay)/.test(cs.overflowY) && e.scrollHeight > e.clientHeight + 1 : /(auto|scroll|overlay)/.test(cs.overflowX) && e.scrollWidth > e.clientWidth + 1)
+      out.push(e);
   }
-  return document.scrollingElement || document.documentElement;
+  return [...out, page];
 }
 
 function implicitSubmit(field: HTMLElement): string {
   const form = (field as HTMLInputElement).form;
   if (!form)
     return 'Enter pressed (no form to submit).';
-  const submitter = form.querySelector<HTMLElement>('button:not([type]), button[type=submit], input[type=submit], input[type=image]');
-  if (submitter && !(submitter as any).disabled) {
-    const r = submitter.getBoundingClientRect();
-    clickTarget(submitter, r.left + r.width / 2, r.top + r.height / 2);
+  // (form.elements also has a button outside the form that names it, but no input type=image)
+  const submitter = Array.from(form.elements).find(e => (e as any).type === 'submit') as HTMLElement | undefined || form.querySelector<HTMLElement>('input[type=image]');
+  if (submitter && !submitter.matches(':disabled')) {
+    submitter.click(); // Firefox sends only a click: focus stays in the field, for what is typed next
     return `Enter pressed; form submitted via ${describe(submitter)}.`;
   }
   if (submitter)
     return 'Enter pressed; the form\'s submit button is disabled, so nothing was submitted.';
+  // Firefox's rule (HTMLFormElement::ImplicitSubmissionIsDisabled): only with exactly one text field.
+  const lines = Array.from(form.elements).filter(e => e instanceof HTMLInputElement && ['text', 'search', 'email', 'url', 'tel', 'password', 'number', 'month', 'week'].includes(e.type));
+  if (lines.length !== 1)
+    return 'Enter pressed. It does not submit this form, which has no submit button. If nothing happened, look for the button that saves or sends it.';
   try {
     form.requestSubmit();
     return 'Enter pressed; form submitted.';
@@ -725,6 +818,29 @@ function wordStop(v: string, i: number, back: boolean, endOfWord: boolean): numb
   return i;
 }
 
+const lineStart = (v: string, i: number) => (i > 0 ? v.lastIndexOf('\n', i - 1) + 1 : 0);
+const lineEnd = (v: string, i: number) => (v.indexOf('\n', i) < 0 ? v.length : v.indexOf('\n', i));
+
+/** Where an arrow key, Home or End takes the caret from `i`. Lines are those with a line break (not wrapped ones). */
+function caretStop(key: string, v: string, i: number): number {
+  const start = lineStart(v, i), end = lineEnd(v, i);
+  switch (key) {
+    case 'Home':
+      return start;
+    case 'End':
+      return end;
+    // A whole emoji or accented letter at a time; at a line's edge, over the line break.
+    case 'ArrowLeft':
+      return Math.max(0, i - (graphemes(v.slice(Math.max(start, i - 100), i)).pop()?.length ?? 1));
+    case 'ArrowRight':
+      return Math.min(v.length, i + (graphemes(v.slice(i, Math.min(end, i + 100)))[0]?.length ?? 1));
+    case 'ArrowUp':
+      return start === 0 ? 0 : Math.min(lineStart(v, start - 1) + i - start, start - 1);
+    default:
+      return end === v.length ? end : Math.min(end + 1 + i - start, lineEnd(v, end + 1));
+  }
+}
+
 /**
  * Cmd/Alt/Ctrl + arrow keys, Home and End in text: Cmd+Left/Right to the line's start/end, Alt or
  * Ctrl+Left/Right by a word, Cmd+Up/Down and Ctrl+Home/End to the start/end of the text. With Shift
@@ -749,8 +865,7 @@ function modifiedCaretKey(key: string, mods: Mods, t: HTMLElement | null): boole
       if (unit === 'doc')
         to = back ? 0 : v.length;
       else if (unit === 'line') {
-        const nl = back ? v.lastIndexOf('\n', from - 1) : v.indexOf('\n', from);
-        to = back ? nl + 1 : nl < 0 ? v.length : nl;
+        to = back ? lineStart(v, from) : lineEnd(v, from);
       } else
         to = wordStop(v, from, back, mods.alt && !mods.ctrl);
       if (mods.shift)
@@ -789,7 +904,8 @@ const SPACE_PRESSES = 'button, summary, input[type=button], input[type=submit], 
 function defaultAction(key: string, mods: Mods, target: Element | null): string | null {
   const primary = isMac ? mods.meta : mods.ctrl;
   const t = target as HTMLElement | null;
-  if (primary && key.toLowerCase() === 'a' && !mods.alt) {
+  // Both ctrl+a and cmd+a: the agent doesn't know which computer this is.
+  if ((mods.ctrl || mods.meta) && key.toLowerCase() === 'a' && !mods.alt) {
     if (isTextField(t))
       t.select();
     else
@@ -806,6 +922,12 @@ function defaultAction(key: string, mods: Mods, target: Element | null): string 
   }
   if (modifiedCaretKey(key, mods, t))
     return null;
+  if ((key === 'Backspace' || key === 'Delete') && (mods.ctrl || mods.alt || mods.meta) && !mods.shift && t && isEditable(t)) {
+    // Deletes as far as the arrow key with the same modifier would move: a word, or to the line's start.
+    if (isTextField(t) ? t.selectionStart === t.selectionEnd : document.getSelection()?.isCollapsed)
+      modifiedCaretKey(key === 'Backspace' ? 'ArrowLeft' : 'ArrowRight', { ...mods, shift: true }, t);
+    return defaultAction(key, NO_MODS, t);
+  }
   if (mods.ctrl || mods.meta || mods.alt) {
     return null;
   }
@@ -854,11 +976,16 @@ function defaultAction(key: string, mods: Mods, target: Element | null): string 
         return `${describe(t)} is a custom control: Enter only works on it if the page handles the key. Check the page first; click it only if nothing changed.`;
       return null;
     case 'Tab': {
-      const list = tabbables();
+      const page = allElements();
+      const list = tabbables(page);
       const cur = deepActiveElement();
-      let idx = cur ? list.indexOf(cur as HTMLElement) : -1;
-      idx = mods.shift ? (idx <= 0 ? list.length - 1 : idx - 1) : (idx + 1) % Math.max(1, list.length);
-      const next = list[idx];
+      const idx = cur ? list.indexOf(cur as HTMLElement) : -1;
+      let next: HTMLElement | undefined = list[mods.shift ? (idx <= 0 ? list.length - 1 : idx - 1) : (idx + 1) % Math.max(1, list.length)];
+      if (idx < 0 && cur && cur !== document.body) {
+        // Focus is on something Tab itself never reaches, such as a dialog's own box: go on from there.
+        const after = new Set(page.slice(page.indexOf(cur) + 1));
+        next = (mods.shift ? list.filter(e => !after.has(e)).pop() : list.find(e => after.has(e))) || next;
+      }
       if (next) {
         next.focus();
         if (isTextField(next) && !(next instanceof HTMLTextAreaElement))
@@ -894,18 +1021,30 @@ function defaultAction(key: string, mods: Mods, target: Element | null): string 
     case 'ArrowDown':
     case 'Home':
     case 'End':
+      if (t instanceof HTMLInputElement && t.type === 'number' && (key === 'ArrowUp' || key === 'ArrowDown')) {
+        const before = t.value;
+        if (t.readOnly || t.disabled)
+          return null;
+        try {
+          key === 'ArrowUp' ? t.stepUp() : t.stepDown();
+        } catch { // step="any"
+          return `${key} does not change this number field; set it with form_input.`;
+        }
+        if (t.value !== before) {
+          t.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+          t.dispatchEvent(new Event('change', { bubbles: true }));
+        }
+        return null;
+      }
       if (isTextField(t)) {
         try {
-          const len = t.value.length;
-          let pos = key === 'Home' || key === 'ArrowUp' && !(t instanceof HTMLTextAreaElement) ? 0
-            : key === 'End' || key === 'ArrowDown' && !(t instanceof HTMLTextAreaElement) ? len
-              : key === 'ArrowLeft' ? Math.max(0, (t.selectionStart ?? 0) - 1)
-                : key === 'ArrowRight' ? Math.min(len, (t.selectionEnd ?? len) + 1)
-                  : (t.selectionStart ?? 0);
-          if (mods.shift)
-            t.setSelectionRange(Math.min(pos, t.selectionStart ?? pos), Math.max(pos, t.selectionEnd ?? pos));
-          else
-            t.setSelectionRange(pos, pos);
+          const start = t.selectionStart ?? 0, end = t.selectionEnd ?? 0, backward = t.selectionDirection === 'backward';
+          const back = key === 'ArrowLeft' || key === 'ArrowUp' || key === 'Home';
+          const from = mods.shift ? (backward ? start : end) : (back ? start : end);
+          // Left or Right with something selected goes to that end of it.
+          const to = !mods.shift && start !== end && (key === 'ArrowLeft' || key === 'ArrowRight') ? from : caretStop(key, t.value, from);
+          const anchor = mods.shift ? (backward ? end : start) : to;
+          t.setSelectionRange(Math.min(anchor, to), Math.max(anchor, to), to < anchor ? 'backward' : 'forward');
         } catch { /* ignore */ }
         return null;
       }
@@ -934,7 +1073,7 @@ function defaultAction(key: string, mods: Mods, target: Element | null): string 
         return null;
       }
       {
-        const s = scrollTargetFor(t);
+        const s = scrollersFor(t, key !== 'ArrowLeft' && key !== 'ArrowRight')[0];
         const dy = key === 'ArrowDown' ? 40 : key === 'ArrowUp' ? -40 : 0;
         const dx = key === 'ArrowRight' ? 40 : key === 'ArrowLeft' ? -40 : 0;
         if (key === 'Home')
@@ -947,7 +1086,7 @@ function defaultAction(key: string, mods: Mods, target: Element | null): string 
       return null;
     case 'PageUp':
     case 'PageDown': {
-      const s = scrollTargetFor(t);
+      const s = scrollersFor(t, true)[0];
       s.scrollBy(0, (key === 'PageDown' ? 1 : -1) * Math.max(40, s.clientHeight * 0.85));
       return null;
     }
@@ -957,9 +1096,7 @@ function defaultAction(key: string, mods: Mods, target: Element | null): string 
 
 function pressOne(combo: string): string | null {
   // combo like "ctrl+shift+a" or "Enter"
-  const parts = combo.split('+').filter(p => p !== '');
-  if (combo.endsWith('++'))
-    parts.push('+');
+  const parts = comboParts(combo);
   const mods = { ...NO_MODS };
   const modKeys: string[] = [];
   let key = '';
@@ -1011,7 +1148,7 @@ function pressOne(combo: string): string | null {
 }
 
 function focusedFrameForward(): Forward | null {
-  const a = document.activeElement;
+  const a = deepActiveElement(); // (an iframe can sit inside a web component)
   if (a && (a.tagName === 'IFRAME' || a.tagName === 'FRAME')) {
     const frameId = frameIdOf(a);
     if (frameId >= 0)
@@ -1037,7 +1174,7 @@ function throwIfStopped() {
 /** Let the page's microtasks/timers run between keystrokes. Editors like Lexical and
  * ProseMirror update their model asynchronously; typing a whole string inside one task
  * would feed them stale selections. Throws once the user has pressed Stop. */
-const tick = () => new Promise<void>((resolve, reject) => {
+export const tick = () => new Promise<void>((resolve, reject) => {
   const done = () => (cancelled ? reject(new Error('Stopped: the user paused Foxwright.')) : resolve());
   if (document.hidden) {
     // Timers in background tabs run at most once a second, which would make typing 300 characters
@@ -1057,7 +1194,7 @@ export async function pressKeys(args: { text: string; repeat?: number }, onContr
   const fwd = focusedFrameForward();
   if (fwd)
     return fwd;
-  const combos = args.text.trim().split(/\s+/).filter(Boolean);
+  const combos = checkKeys(args.text);
   const repeat = Math.max(1, Math.min(100, args.repeat || 1));
   const notes: string[] = [];
   const base = uiBaseline(deepActiveElement());
@@ -1076,7 +1213,7 @@ export async function pressKeys(args: { text: string; repeat?: number }, onContr
   }
   const a = deepActiveElement();
   // Only these keys load pages by default (submit, activate a link/button, history, reload).
-  const mayNavigate = combos.some(c => /^(enter|return|space|\s|f5)$|^(alt|meta|cmd)\+(left|right|arrowleft|arrowright|\[|\])$|^(ctrl|cmd|meta)\+r$/i.test(c)) ? undefined : false;
+  const mayNavigate = combos.some(c => /^(enter|return|numpadenter|space|\s|f5)$|^(alt|meta|cmd)\+(left|right|arrowleft|arrowright|\[|\])$|^(ctrl|cmd|meta)\+r$/i.test(c)) ? undefined : false;
   // Tab/arrow navigation moves focus all the time; only popups opening or closing are news here.
   notes.push(...uiNotes(base).filter(n => !n.startsWith('Focus is now')));
   return { focused: describe(a), value: valueOf(a), notes, mayNavigate };
@@ -1088,7 +1225,7 @@ function valueOf(el: Element | null): string | undefined {
   if (isTextField(el) || el instanceof HTMLSelectElement)
     return isSecretInput(el) ? '(password field)' : String((el as any).value).slice(0, 500);
   if (isContentEditable(el))
-    return el.innerText.slice(0, 500);
+    return isSecretInput(el) ? '(password field)' : el.innerText.slice(0, 500);
   return undefined;
 }
 
@@ -1200,11 +1337,19 @@ export function scroll(args: { x?: number; y?: number; ref?: string; direction: 
   const dy = args.direction === 'up' ? -px : args.direction === 'down' ? px : 0;
   const t = target || document.body;
   const wheelOk = t.dispatchEvent(new WheelEvent('wheel', { ...mouseInit(x, y, NO_MODS, 0, 0, 0), deltaX: dx, deltaY: dy, deltaMode: 0 }));
-  const s = scrollTargetFor(t);
-  const before = [s.scrollLeft, s.scrollTop];
-  if (wheelOk)
-    s.scrollBy({ left: dx, top: dy, behavior: 'instant' as ScrollBehavior });
-  const moved = s.scrollLeft !== before[0] || s.scrollTop !== before[1];
+  // Like a browser: what is at its edge passes the wheel on to what it sits in, unless its CSS says not to.
+  const scrollers = scrollersFor(t, dy !== 0);
+  let s = scrollers[0], moved = false;
+  for (const e of wheelOk ? scrollers : []) {
+    const before = [e.scrollLeft, e.scrollTop];
+    e.scrollBy({ left: dx, top: dy, behavior: 'instant' as ScrollBehavior });
+    moved = e.scrollLeft !== before[0] || e.scrollTop !== before[1];
+    const cs = getComputedStyle(e);
+    if (moved || /contain|none/.test(dy ? cs.overscrollBehaviorY : cs.overscrollBehaviorX)) {
+      s = e;
+      break;
+    }
+  }
   const notes: string[] = [];
   if (!wheelOk)
     notes.push('The page handled the wheel event itself (it called preventDefault), so no native scroll was applied.');
@@ -1322,6 +1467,8 @@ function optionText(o: HTMLElement) {
   return (o.getAttribute('aria-label') || o.innerText || o.textContent || '').replace(/\s+/g, ' ').trim();
 }
 
+const flatText = (s: string) => s.replace(/\s+/g, ' ').trim();
+
 /** The lists a combobox says it controls (aria-controls / aria-owns), on it or on its focused input. */
 function ownLists(combo: Element | null): Element[] {
   const ids = new Set<string>();
@@ -1332,25 +1479,50 @@ function ownLists(combo: Element | null): Element[] {
   return [...ids].map(id => document.getElementById(id)).filter((x): x is HTMLElement => !!x);
 }
 
-async function pickOption(value: string, combo: Element | null = null, timeoutMs = 2500): Promise<HTMLElement | null> {
-  const want = value.trim().toLowerCase();
+/**
+ * The choices that `want` can mean: the one with exactly that text, else those that start with it,
+ * else those with a word that starts with it. "US" doesn't mean "Australia", nor "Male" "Female".
+ */
+function matching<T>(items: T[], want: string, textOf: (item: T) => string): T[] {
+  want = flatText(want).toLowerCase();
+  const texts = items.map(i => flatText(textOf(i)).toLowerCase());
+  const those = (test: (t: string) => boolean) => items.filter((_, i) => test(texts[i]) && texts.indexOf(texts[i]) === i); // (the same text twice is one choice)
+  const exact = texts.indexOf(want);
+  if (exact >= 0)
+    return [items[exact]];
+  if (!want)
+    return [];
+  const start = those(t => t.startsWith(want));
+  const inside = new RegExp(`[^\\p{L}\\p{N}]${want.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`, 'u');
+  return start.length ? start : those(t => inside.test(t));
+}
+
+/** A choice other than the exact text is taken only from a list that has stood still this long: an
+ *  autocomplete shows its old list until the server has answered. */
+const LIST_STILL_MS = 400;
+
+/** The option that `value` means; [] if none appeared, several if it could be any of them. */
+async function pickOption(value: string, combo: Element | null = null, timeoutMs = 2500): Promise<HTMLElement[]> {
   const end = Date.now() + timeoutMs;
+  let hits: HTMLElement[] = [], seen = '', since = 0;
   while (Date.now() < end) {
     // Only the combobox's own list when it names one: an unrelated menu elsewhere on the page
     // (a row's "Delete row") must not be clicked because its text happens to match.
     const lists = ownLists(combo);
     const scoped = lists.flatMap(l => visibleOptions(l));
     const opts = lists.length ? scoped : visibleOptions().sort((a, b) => Number(a.getAttribute('role') !== 'option') - Number(b.getAttribute('role') !== 'option'));
-    const exact = opts.find(o => optionText(o).toLowerCase() === want);
-    const prefix = opts.find(o => optionText(o).toLowerCase().startsWith(want));
-    const contains = opts.find(o => optionText(o).toLowerCase().includes(want));
-    const hit = exact || prefix || contains;
-    if (hit)
-      return hit;
+    const now = opts.map(optionText).join('\n');
+    if (now !== seen || !since)
+      [seen, since] = [now, Date.now()];
+    hits = matching(opts, value, optionText);
+    if (!lists.length && hits.some(o => o.getAttribute('role') === 'option'))
+      hits = hits.filter(o => o.getAttribute('role') === 'option'); // not a menu that happens to be open too
+    if (hits.length === 1 && (flatText(optionText(hits[0])).toLowerCase() === flatText(value).toLowerCase() || Date.now() - since >= LIST_STILL_MS))
+      return hits;
     await new Promise(r => setTimeout(r, 100));
     throwIfStopped(); // the option may only appear after Stop: it must not be chosen then
   }
-  return null;
+  return hits;
 }
 
 function clickCenter(el: Element) {
@@ -1362,11 +1534,15 @@ function clickCenter(el: Element) {
 /** Custom comboboxes (MUI, react-select, Radix, Headless UI...): open, type, and click the matching option. */
 async function setCombobox(el: HTMLElement, value: string, check?: (opt: Element) => any): Promise<any> {
   const notes: string[] = [];
-  if (!value.trim() && !isTextField(el))
+  const types = isTextField(el) && !el.readOnly;
+  if (!value.trim() && !types)
     throw new Error(`${describe(el)} is a list to choose from, so it can't be set to an empty value. Click it with the computer tool to see whether it offers an empty choice.`);
-  clickCenter(el);
+  // An open list stays open: clicking its button again would close it.
+  const lists = ownLists(el);
+  if (el.getAttribute('aria-expanded') !== 'true' || !(lists.length ? lists.flatMap(l => visibleOptions(l)) : visibleOptions()).length)
+    clickCenter(el);
   await tick();
-  if (isTextField(el)) {
+  if (isTextField(el) && types) {
     el.focus();
     try { el.select(); } catch { /* ignore */ }
     document.execCommand('delete');
@@ -1374,8 +1550,9 @@ async function setCombobox(el: HTMLElement, value: string, check?: (opt: Element
       return { target: describe(el), value: el.value, notes: ['Cleared the box; nothing was chosen from the list.'] };
     await typeText({ text: value });
   }
-  const opt = await pickOption(value, el);
-  if (opt) {
+  const found = await pickOption(value, el);
+  if (found.length === 1) {
+    const opt = found[0];
     // Confirm-before-sending judges the option actually found ("thread" can pick "Delete thread").
     const stop = check?.(opt);
     if (stop)
@@ -1383,14 +1560,14 @@ async function setCombobox(el: HTMLElement, value: string, check?: (opt: Element
     const label = optionText(opt);
     clickCenter(opt);
     await tick();
-    notes.push(`Chose "${label}" from the list.`);
+    notes.push(`Chose "${label}" from the list${label.toLowerCase() === flatText(value).toLowerCase() ? '' : ` (the closest to "${value}")`}.`);
+  } else if (found.length) {
+    notes.push(`Nothing was chosen: "${value}" could mean ${found.slice(0, 10).map(o => JSON.stringify(optionText(o).slice(0, 80))).join(', ')}${found.length > 10 ? ` or ${found.length - 10} more` : ''}. Call form_input again with the full text of one of them${types ? ' (the box now holds what was typed)' : ''}.`);
   } else {
-    notes.push(`No list option matching "${value}" appeared${isTextField(el) ? '; the text was typed into the box' : ''}. Take a screenshot or read_page to see what the widget offers.`);
+    notes.push(`No list option matching "${value}" appeared${types ? '; the text was typed into the box' : ''}. Take a screenshot or read_page to see what the widget offers.`);
   }
   return { target: describe(el), value: isTextField(el) ? el.value : optionText(el) || undefined, notes };
 }
-
-const flatText = (s: string) => s.replace(/\s+/g, ' ').trim();
 
 /**
  * Replace the content of a contenteditable editor (ProseMirror, Lexical, Slate, Quill, plain
@@ -1461,7 +1638,10 @@ export async function formInput(args: { ref: string; value: string | boolean | n
 
   if (el instanceof HTMLSelectElement) {
     const opts = Array.from(el.options);
-    const pick = (w: string) => opts.find(o => o.value === w) || opts.find(o => o.text.trim() === w) || opts.find(o => o.text.trim().toLowerCase() === w.toLowerCase()) || opts.find(o => o.text.toLowerCase().includes(w.toLowerCase()));
+    const picks = (w: string) => {
+      const exact = opts.find(o => flatText(o.text) === flatText(w)) || opts.find(o => o.value === w); // (the text first: it is what the agent sees)
+      return exact ? [exact] : matching(opts, w, o => o.text);
+    };
     let wanted: string[];
     if (Array.isArray(v)) {
       wanted = (v as unknown[]).map(String);
@@ -1474,22 +1654,34 @@ export async function formInput(args: { ref: string; value: string | boolean | n
         } catch { /* not JSON */ }
       }
       // <select multiple>: several options as an array, or as "A, B" / one per line.
-      wanted = Array.isArray(arr) ? arr.map(String) : el.multiple && !pick(s) ? s.split(/\s*[,\n;]\s*/).filter(Boolean) : [s];
+      wanted = Array.isArray(arr) ? arr.map(String) : el.multiple && !picks(s).length ? s.split(/\s*[,\n;]\s*/).filter(Boolean) : [s];
     }
     if (!el.multiple && wanted.length > 1)
       throw new Error(`${describe(el)} allows only one choice; got ${wanted.length}.`);
-    const chosen = wanted.map(pick);
+    const found = wanted.map(picks);
+    const unclear = found.findIndex(f => f.length > 1);
+    if (unclear >= 0)
+      throw new Error(`"${wanted[unclear]}" could mean ${found[unclear].slice(0, 10).map(o => `"${o.text.trim()}" (value=${o.value})`).join(', ')}${found[unclear].length > 10 ? ` or ${found[unclear].length - 10} more` : ''}, so nothing was chosen. Give the full text or value of one of them.`);
+    const chosen = found.map(f => f[0]);
     if (chosen.some(c => !c) || !chosen.length)
       throw new Error(`No option matching "${wanted.filter((_, i) => !chosen[i]).join(', ') || wanted.join(', ')}". Options: ${opts.slice(0, 40).map(o => `"${o.text.trim()}" (value=${o.value})`).join(', ')}`);
+    const off = chosen.find(o => o.disabled || (o.parentElement instanceof HTMLOptGroupElement && o.parentElement.disabled));
+    if (off)
+      throw new Error(`"${off.text.trim()}" is greyed out in ${describe(el)}, so it can't be chosen now. Nothing was changed.`);
     el.focus();
     if (el.multiple)
       for (const o of opts) o.selected = chosen.includes(o);
     else
-      nativeValueSetter(el).call(el, chosen[0]!.value);
+      chosen[0].selected = true; // (not by value: several options can share one)
     el.dispatchEvent(new Event('input', { bubbles: true }));
     el.dispatchEvent(new Event('change', { bubbles: true }));
     const selected = Array.from(el.selectedOptions).map(o => o.text.trim());
-    return { target: describe(el), value: el.multiple ? selected : selected.join(', '), ...(el.multiple ? { notes: [`${selected.length} option${selected.length === 1 ? '' : 's'} selected; all others were deselected.`] } : {}) };
+    const notes = el.multiple ? [`${selected.length} option${selected.length === 1 ? '' : 's'} selected; all others were deselected.`] : [];
+    chosen.forEach((o, i) => {
+      if (o.value !== wanted[i] && o.text.trim().toLowerCase() !== flatText(wanted[i]).toLowerCase())
+        notes.push(`"${o.text.trim()}" is the closest to "${wanted[i]}"; no option has exactly that name.`);
+    });
+    return { target: describe(el), value: el.multiple ? selected : selected.join(', '), notes };
   }
 
   const role = el.getAttribute('role');
@@ -1501,15 +1693,14 @@ export async function formInput(args: { ref: string; value: string | boolean | n
       const r = el.getBoundingClientRect();
       const target = (el instanceof HTMLInputElement && (r.width === 0 || getComputedStyle(el).opacity === '0') && el.labels?.[0]) || el;
       const tr = target.getBoundingClientRect();
-      clickTarget(target, tr.left + tr.width / 2, tr.top + tr.height / 2);
+      await clickTarget(target, tr.left + tr.width / 2, tr.top + tr.height / 2);
+      await tick(); // React and the like show the new state a moment later
     }
-    if (current() !== want && el instanceof HTMLInputElement) {
-      // Last resort for inputs whose click handlers swallow the toggle.
-      el.checked = want;
-      el.dispatchEvent(new Event('input', { bubbles: true }));
-      el.dispatchEvent(new Event('change', { bubbles: true }));
-    }
-    return { target: describe(el), checked: current() };
+    // Never set by hand: a page that kept its old state did so on purpose, e.g. to ask "Are you sure?" first.
+    const notes = current() === want ? [] : [el instanceof HTMLInputElement && el.type === 'radio' && !want
+      ? 'A radio button is switched off by choosing another one of its group.'
+      : 'It was clicked, but the page has not changed it. The page may be asking something first or need a moment: check before clicking again.'];
+    return { target: describe(el), checked: current(), notes };
   }
 
   if (el instanceof HTMLInputElement && el.type === 'file')
@@ -1587,8 +1778,11 @@ export function uploadFiles(args: { ref?: string; x?: number; y?: number; files:
   // Drop zone
   const r = el.getBoundingClientRect();
   const cx = r.left + r.width / 2, cy = r.top + r.height / 2;
+  let taken = false; // a drop zone cancels these events, or the browser would open the file itself
   for (const type of ['dragenter', 'dragover', 'drop'])
-    el.dispatchEvent(new DragEvent(type, { ...mouseInit(cx, cy, NO_MODS, 0, 0, 0), dataTransfer: dt }));
+    taken = !el.dispatchEvent(new DragEvent(type, { ...mouseInit(cx, cy, NO_MODS, 0, 0, 0), dataTransfer: dt })) || taken;
+  if (!taken)
+    throw new Error(`${describe(el)} is not a file input and did not react to files dropped on it, so most likely nothing was attached. Check the page, then look for the page's file input (find: "file") and use its ref; it may only appear after a click on the button.`);
   return { target: describe(el), files: args.files.map(f => f.name), notes: ['No <input type=file> found there, so the files were dropped onto the element as a drag-and-drop.'] };
 }
 

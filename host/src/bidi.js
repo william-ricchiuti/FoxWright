@@ -8,7 +8,7 @@ import WebSocket from 'ws';
 import crypto from 'node:crypto';
 
 const KEY = {
-  Backspace: '', Tab: '', Enter: '', Shift: '', Control: '', Alt: '', Pause: '',
+  Backspace: '', Tab: '', Enter: '', Shift: '', Control: '', Alt: '', Pause: '',
   Escape: '', ' ': ' ', PageUp: '', PageDown: '', End: '', Home: '',
   ArrowLeft: '', ArrowUp: '', ArrowRight: '', ArrowDown: '', Insert: '', Delete: '', Meta: '',
 };
@@ -17,7 +17,7 @@ for (let i = 1; i <= 12; i++) KEY['F' + i] = String.fromCharCode(0xE031 + i - 1)
 const ALIASES = {
   enter: 'Enter', return: 'Enter', tab: 'Tab', escape: 'Escape', esc: 'Escape', backspace: 'Backspace', delete: 'Delete', del: 'Delete',
   up: 'ArrowUp', down: 'ArrowDown', left: 'ArrowLeft', right: 'ArrowRight', arrowup: 'ArrowUp', arrowdown: 'ArrowDown', arrowleft: 'ArrowLeft', arrowright: 'ArrowRight',
-  home: 'Home', end: 'End', pageup: 'PageUp', pagedown: 'PageDown', page_up: 'PageUp', page_down: 'PageDown', space: ' ', spacebar: ' ', insert: 'Insert',
+  home: 'Home', end: 'End', pageup: 'PageUp', pagedown: 'PageDown', page_up: 'PageUp', page_down: 'PageDown', pgup: 'PageUp', pgdn: 'PageDown', pgdown: 'PageDown', space: ' ', spacebar: ' ', insert: 'Insert',
   shift: 'Shift', ctrl: 'Control', control: 'Control', alt: 'Alt', option: 'Alt', cmd: 'Meta', meta: 'Meta', command: 'Meta', super: 'Meta', win: 'Meta', windows: 'Meta',
 };
 
@@ -32,11 +32,34 @@ function keyValue(name) {
 
 const MODS = new Set(['', '', '', '']);
 
-function parseModifiers(s) {
-  if (!s)
-    return [];
-  return s.split('+').map(p => p.trim()).filter(Boolean).map(keyValue).filter(v => MODS.has(v));
+/** "ctrl+shift", "ctrl shift" or "ctrl, shift" -> key values. Throws on anything that isn't a modifier key. */
+export function parseModifiers(s) {
+  return String(s ?? '').split(/[\s,+]+/).filter(Boolean).map((p) => {
+    const v = keyValue(p);
+    if (!MODS.has(v))
+      throw new Error(`"${p}" is not a modifier key.`);
+    return v;
+  });
 }
+
+const comboKeys = (combo) => {
+  const parts = combo.split('+').filter(p => p !== '');
+  if (combo === '+' || combo.endsWith('++'))
+    parts.push('+');
+  return parts.map(keyValue);
+};
+
+/** "ctrl+a Backspace" -> ["ctrl+a", "Backspace"]. "ctrl + a" is one combo too. Throws on an unknown key, before anything is pressed. */
+export function parseCombos(text) {
+  const joined = String(text ?? '').trim().replace(/(?<=^|[\s+])(ctrl|control|alt|option|shift|cmd|command|meta|super|win|windows)\s*\+\s*(?=\S)/gi, '$1+');
+  const combos = joined.split(/\s+/).filter(Boolean);
+  combos.forEach(comboKeys);
+  return combos;
+}
+
+const mouse = (actions) => [{ type: 'pointer', id: 'foxwright-mouse', parameters: { pointerType: 'mouse' }, actions }];
+
+const CUT_SHORT = ' (The drag was cut short: the mouse button was released part-way, so the page may have seen a partial drag.)';
 
 export class Bidi {
   constructor() {
@@ -155,7 +178,7 @@ export class Bidi {
     });
   }
 
-  cmd(method, params) {
+  cmd(method, params, ms = 20000) {
     return new Promise((resolve, reject) => {
       if (!this.ws)
         return reject(new Error('BiDi not connected'));
@@ -165,7 +188,7 @@ export class Bidi {
           this.pending.delete(id);
           reject(new Error(`BiDi ${method} timed out`));
         }
-      }, 20000);
+      }, ms);
       this.pending.set(id, {
         resolve: (v) => { clearTimeout(timer); resolve(v); },
         reject: (e) => { clearTimeout(timer); reject(e); },
@@ -269,8 +292,36 @@ export class Bidi {
     return t.contexts?.[0]?.url;
   }
 
-  perform(context, actions) {
-    return this.cmd('input.performActions', { context, actions });
+  /** Sends input. If Firefox reports an error part-way, whatever is still held down is let go (`drag`: see letGo). */
+  async perform(context, actions, drag) {
+    try {
+      return await this.cmd('input.performActions', { context, actions });
+    } catch (e) {
+      await this.letGo(context, drag);
+      throw e;
+    }
+  }
+
+  /**
+   * Let go of every key and mouse button still held in this context. Firefox remembers them between
+   * commands: after a ctrl+click that failed, the next text would arrive as Ctrl+letter shortcuts,
+   * and with the button still down the next click would do nothing.
+   * releaseActions lets go of the button where the pointer is. For a drag cut short that may still
+   * be the button or link it started on, and down plus up on one element is a click. So for `drag`
+   * ({ at: [x, y], sideways }) the pointer first leaves across the drag's direction, to the farther
+   * edge of the page: a slider or a divider that was being dragged stays where it had got to.
+   */
+  async letGo(context, drag) {
+    if (!this.ws)
+      return; // the session is over, and its input state with it
+    if (drag) {
+      const size = await this.cmd('script.evaluate', { expression: 'innerWidth + "," + innerHeight', target: { context, sandbox: 'foxwright' }, awaitPromise: false, resultOwnership: 'none' }, 3000).catch(() => null);
+      const [w, h] = (/^(\d+),(\d+)$/.exec(size?.result?.value) || [0, 1, 1]).slice(1).map(Number);
+      const [x, y] = drag.at;
+      const away = drag.sideways ? [x, y < h / 2 ? h - 1 : 0] : [x < w / 2 ? w - 1 : 0, y];
+      await this.cmd('input.performActions', { context, actions: mouse([{ type: 'pointerMove', x: away[0], y: away[1], origin: 'viewport', duration: 0 }, { type: 'pointerUp', button: 0 }]) }, 3000).catch(() => {});
+    }
+    await this.cmd('input.releaseActions', { context }, 3000).catch(() => {});
   }
 
   // ---------- navigation events ----------
@@ -338,7 +389,7 @@ export class Bidi {
     const pointer = [{ type: 'pointerMove', x, y, origin: 'viewport', duration: 0 }];
     for (let i = 0; i < count; i++)
       pointer.push({ type: 'pointerDown', button }, { type: 'pointerUp', button });
-    const actions = [{ type: 'pointer', id: 'foxwright-mouse', parameters: { pointerType: 'mouse' }, actions: pointer }];
+    const actions = mouse(pointer);
     if (mods.length) {
       const keys = [...mods.map(v => ({ type: 'keyDown', value: v })), ...pointer.map(() => ({ type: 'pause' })), ...mods.reverse().map(v => ({ type: 'keyUp', value: v }))];
       actions[0].actions = [...mods.map(() => ({ type: 'pause' })), ...pointer];
@@ -348,13 +399,14 @@ export class Bidi {
   }
 
   async hover(context, x, y) {
-    await this.perform(context, [{ type: 'pointer', id: 'foxwright-mouse', parameters: { pointerType: 'mouse' }, actions: [{ type: 'pointerMove', x: Math.round(x), y: Math.round(y), origin: 'viewport', duration: 0 }] }]);
+    await this.perform(context, mouse([{ type: 'pointerMove', x: Math.round(x), y: Math.round(y), origin: 'viewport', duration: 0 }]));
   }
 
   /**
    * A drag in a few steps, with `guard` (async; throws to stop: Stop pressed, page moved) before
-   * each. If it stops part-way, the button is released where the pointer is, so the page isn't
-   * left with a button held down, and the error says the drag was cut short.
+   * each. If it stops part-way, or Firefox reports an error, the button is let go away from the
+   * drag's path (see letGo), so the page isn't left with a button held down and doesn't get a
+   * click, and the error says the drag was cut short.
    */
   async drag(context, sx, sy, ex, ey, guard = async () => {}) {
     const steps = 12;
@@ -363,18 +415,24 @@ export class Bidi {
     for (let i = 1; i <= steps; i += 4)
       parts.push([i, i + 1, i + 2, i + 3].filter(k => k <= steps).map(k => move(k, 20)));
     parts[parts.length - 1].push({ type: 'pointerUp', button: 0 });
-    const pointer = (actions) => [{ type: 'pointer', id: 'foxwright-mouse', parameters: { pointerType: 'mouse' }, actions }];
+    // Where the pointer is for certain: the end of the last part that Firefox carried out.
+    const now = { at: [Math.round(sx), Math.round(sy)], sideways: Math.abs(ex - sx) >= Math.abs(ey - sy) };
     for (let i = 0; i < parts.length; i++) {
       try {
         await guard();
       } catch (e) {
         if (i > 0) {
-          await this.perform(context, pointer([{ type: 'pointerUp', button: 0 }])).catch(() => {});
-          e.message = `${e.message} (The drag was cut short: the mouse button was released part-way, so the page may have seen a partial drag.)`;
+          await this.letGo(context, now);
+          e.message += CUT_SHORT;
         }
         throw e;
       }
-      await this.perform(context, pointer(parts[i]));
+      await this.perform(context, mouse(parts[i]), now).catch((e) => {
+        e.message += CUT_SHORT;
+        throw e;
+      });
+      const last = parts[i].findLast(a => a.type === 'pointerMove');
+      now.at = [last.x, last.y];
     }
   }
 
@@ -423,10 +481,7 @@ export class Bidi {
   async keys(context, combos, repeat = 1, guard = async () => {}, progress = {}) {
     const seq = [];
     for (const combo of combos) {
-      const parts = combo.split('+').filter(p => p !== '');
-      if (combo.endsWith('++'))
-        parts.push('+');
-      const values = parts.map(keyValue);
+      const values = comboKeys(combo);
       const acts = [];
       for (const v of values) acts.push({ type: 'keyDown', value: v });
       for (const v of [...values].reverse()) acts.push({ type: 'keyUp', value: v });

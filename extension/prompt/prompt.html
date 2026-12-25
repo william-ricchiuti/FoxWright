@@ -8,6 +8,8 @@
   <link rel="stylesheet" href="prompt.css">
 </head>
 <body class="prompt">
+  <!-- What is being asked. If the window is too small for it, this part scrolls; the answers below stay in view. -->
+  <div id="ask">
   <header>
     <img class="logo" src="../icons/foxwright.svg" alt="" width="40" height="40">
     <div class="title">
@@ -26,6 +28,7 @@
     </div>
     <p class="fine" id="tabline"></p>
   </section>
+  </div>
   <label class="readonly" id="readonly-row" hidden><input type="checkbox" id="readonly" disabled aria-describedby="readonly-help"> <span><b>Read only</b> <span id="readonly-help">· it can look, but not click or type</span></span></label>
   <div class="actions" role="group" aria-label="Your answer">
     <!-- disabled until prompt.js has shown the request and the window has been on screen for a moment -->
@@ -34,7 +37,7 @@
     <button id="hour" type="button" disabled>Allow for 1 hour</button>
     <button id="always" type="button" disabled>Always allow</button>
   </div>
-  <p class="fine note"><span id="once-help">“This session” lasts until you quit Firefox. </span>Web pages and the AI can't press these buttons. Revoke sites any time from the Foxwright toolbar button.</p>
+  <p class="fine note"><span id="once-help">“This session” lasts until you quit Firefox. </span>Web pages and the AI can't press these buttons.<span id="revoke-help"> Revoke sites any time from the Foxwright toolbar button.</span></p>
   <script src="prompt.js"></script>
 </body>
 </html>

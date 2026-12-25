@@ -185,4 +185,125 @@ await test('form_input: an empty value clears a searchable list instead of choos
   page.close();
 });
 
+await test('punctuation carries the key codes that "numbers only" filters look for', async () => {
+  const page = await fakePage('<input id=a data-box="0,0,80,20"><textarea id=t data-box="0,20,80,20"></textarea>');
+  // The widely copied jQuery filter: these control keys, "." and digits without Shift.
+  page.el('a').addEventListener('keydown', (e) => {
+    const k = e.keyCode;
+    if (![46, 8, 9, 27, 13, 110, 190].includes(k) && ((e.shiftKey || k < 48 || k > 57) && (k < 96 || k > 105)))
+      e.preventDefault();
+  });
+  page.focus('a');
+  await page.input.typeText({ text: '$19.99!' });
+  expect(page.shown('a') === '19.99', page.shown('a'));
+  const seen = {};
+  page.el('t').addEventListener('keydown', (e) => { seen[e.key] = `${e.code} ${e.keyCode}${e.shiftKey ? ' shift' : ''}`; });
+  page.focus('t');
+  await page.input.typeText({ text: `/?-=;'\\+(5` });
+  expect(JSON.stringify(seen) === JSON.stringify({ 5: 'Digit5 53', '/': 'Slash 191', '?': 'Slash 191 shift', '-': 'Minus 173', '=': 'Equal 61', ';': 'Semicolon 59', "'": 'Quote 222', '\\': 'Backslash 220', '+': 'Equal 61 shift', '(': 'Digit9 57 shift' }), JSON.stringify(seen));
+  expect(page.shown('t') === `/?-=;'\\+(5`, page.shown('t'));
+});
+
+await test('a field with a type that browsers do not know takes text', async () => {
+  const page = await fakePage('<input id=p type=phone data-box="0,0,80,20">');
+  page.focus('p');
+  const { result } = await page.send('type', { text: '555' });
+  expect(page.shown('p') === '555' && !result.notes.length, JSON.stringify(result));
+});
+
+await test('typing goes on in the iframe that has focus, also inside a web component', async () => {
+  const page = await fakePage('<div id=host></div>');
+  page.el('host').attachShadow({ mode: 'open' }).innerHTML = '<iframe tabindex=0></iframe>';
+  page.w.browser.runtime.getFrameId = e => (e.tagName === 'IFRAME' ? 7 : -1);
+  page.el('host').shadowRoot.querySelector('iframe').focus();
+  for (const cmd of ['type', 'key'])
+    expect((await page.send(cmd, { text: 'x' })).result.forward?.frameId === 7, cmd);
+});
+
+// ---------- keys ----------
+
+/** Press `text` in a field that holds "abc def", caret at `at`; the field's text and the keydown events. */
+async function press(text, at = 7) {
+  const page = await fakePage('<input id=a value="abc def" data-box="0,0,80,20">'), keys = [];
+  page.w.Element.prototype.scrollBy = () => {};
+  page.focus('a');
+  page.el('a').setSelectionRange(at, at);
+  page.el('a').addEventListener('keydown', e => keys.push(e.key));
+  const r = await page.send('key', { text });
+  return { v: page.shown('a'), keys: keys.join(' '), error: r.error || '', el: page.el('a') };
+}
+
+await test('a key name that does not exist is refused by name, before anything is pressed', async () => {
+  for (const [text, name] of [['Tab,', 'Tab,'], ['ctrl-a', 'ctrl-a'], ['x Hello', 'Hello'], ['F99', 'F99'], ['constructor', 'constructor']]) {
+    const r = await press(text);
+    expect(r.error.includes(`Unknown key "${name}"`) && !r.keys && r.v === 'abc def', `${text}: ${JSON.stringify(r)}`);
+  }
+  expect(/No key was given/.test((await press('')).error), 'no keys at all');
+});
+
+await test('usual ways to write keys all work', async () => {
+  for (const [text, keys] of [['PgDn', 'PageDown'], ['pgup', 'PageUp'], ['PAGEDOWN', 'PageDown'], ['Esc', 'Escape'], ['ctrl + shift + k', 'Control Shift K'], ['cmd+ k', 'Meta k'], ['F13 f5', 'F13 F5'], ['MediaPlayPause', 'MediaPlayPause'], ['ctrl++', 'Control +'], ['NumpadEnter', 'Enter'], ['windows', 'Meta'], ['x y', 'x y']]) {
+    const r = await press(text);
+    expect(!r.error && r.keys === keys, `${text}: ${JSON.stringify([r.keys, r.error])}`);
+  }
+  expect((await press('+')).v === 'abc def+' && (await press(' ')).v === 'abc def ', 'plus or space');
+});
+
+await test('ctrl+a and cmd+a both select all, on every system', async () => {
+  for (const text of ['ctrl+a Backspace', 'cmd+a Backspace', 'ctrl + a Backspace'])
+    expect((await press(text)).v === '', `${text}: ${(await press(text)).v}`);
+});
+
+await test('ctrl or alt with Backspace or Delete takes a word', async () => {
+  for (const [text, at, v] of [['ctrl+Backspace', 7, 'abc '], ['alt+Backspace', 7, 'abc '], ['cmd+Backspace', 6, 'f'], ['ctrl+Delete', 0, 'def'], ['alt+Delete', 0, ' def'], ['ctrl+Backspace', 0, 'abc def']]) {
+    const r = await press(text, at);
+    expect(r.v === v, `${text} at ${at}: ${JSON.stringify(r.v)}`);
+  }
+});
+
+await test('"shift + Enter" in a chat box asks: trusted input presses a plain Enter for it', async () => {
+  const page = await fakePage('<textarea id=t placeholder="Message #general" data-box="0,0,80,20"></textarea><textarea id=n data-box="0,20,80,20"></textarea>');
+  const asks = async (id, text) => {
+    page.focus(id);
+    return !!(await page.send('focusInfo', { guard: { action: 'key', text } })).result.conseq;
+  };
+  expect(await asks('t', 'shift + Enter') && !await asks('t', 'shift+Enter'), 'chat box');
+  expect(await asks('n', 'ctrl + Enter') && !await asks('n', 'Enter'), 'notes');
+});
+
+await test('arrow keys, Home and End move by line in a text area, and over a whole emoji', async () => {
+  const page = await fakePage('<textarea id=t data-box="0,0,80,20"></textarea>'), t = page.el('t');
+  page.focus('t');
+  const go = async (text, at, keys, to = at) => {
+    t.value = text;
+    t.setSelectionRange(at, to);
+    await page.send('key', { text: keys });
+    return t.selectionStart === t.selectionEnd ? t.selectionStart : `${t.selectionStart}-${t.selectionEnd}`;
+  };
+  const three = 'one\ntwo\nthree', bad = [];
+  for (const [text, at, keys, want, to] of [
+    [three, 5, 'End', 7], [three, 5, 'Home', 4], [three, 5, 'Down', 9], [three, 5, 'Up', 1], [three, 13, 'Up', 7], [three, 1, 'Up', 0], [three, 9, 'Down', 13],
+    [three, 3, 'Right', 4], [three, 4, 'Left', 3], ['\na', 0, 'Home', 0], ['hi\u{1F44D}', 4, 'Left', 2], ['\u{1F44D}x', 0, 'Right', 2], ['e\u0301x', 0, 'Right', 2],
+    [three, 1, 'Right', 3, 3], [three, 1, 'Left', 1, 3], [three, 5, 'shift+Down', '5-9'], [three, 5, 'shift+Right shift+Right shift+Left', '5-6'], [three, 5, 'shift+Left shift+Left', '3-5'],
+  ]) {
+    const got = await go(text, at, keys, to);
+    if (got !== want)
+      bad.push(`${JSON.stringify(text)} at ${at}, ${keys}: ${got}, expected ${want}`);
+  }
+  expect(!bad.length, bad.join('\n'));
+});
+
+await test('Up and Down change a number field by its step', async () => {
+  const page = await fakePage('<input id=n type=number value=2 data-box="0,0,80,20"><input id=r type=number value=2 readonly data-box="0,20,80,20">'), log = [];
+  page.w.HTMLInputElement.prototype.stepUp = function () { this.value = String(+this.value + 1); };
+  page.w.HTMLInputElement.prototype.stepDown = function () { this.value = String(+this.value - 1); };
+  page.on('n', 'input change', log);
+  page.focus('n');
+  await page.send('key', { text: 'Up Up Down' });
+  expect(page.shown('n') === '3' && log.length === 6, `${page.shown('n')}; ${log}`);
+  page.focus('r');
+  await page.send('key', { text: 'Up' });
+  expect(page.shown('r') === '2', 'changed a read-only field');
+});
+
 finish();

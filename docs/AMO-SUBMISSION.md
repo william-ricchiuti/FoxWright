@@ -36,6 +36,32 @@ Build: scripts are bundled with esbuild. The source zip has BUILDING.txt with ex
 To test: npx foxwright-firefox setup (or from the source zip: npm ci --prefix host && npm run build --prefix host && node host/dist/foxwright.mjs setup), connect an MCP client (claude mcp add foxwright -- node ~/.foxwright/app/foxwright.mjs mcp) and ask it to read a page. Foxwright's permission window appears the first time the agent opens a site. test/e2e-safety.mjs covers the permission window and pause controls.
 ```
 
+### 0.10.0 reviewer notes (ready to paste)
+
+Under 3,000 characters, ready to paste. The user-facing version notes are in [amo/LISTING.md](amo/LISTING.md) ("Release notes for 0.10.0").
+
+```text
+New in 0.10.0: fixes from two independent code reviews. No new permissions, no new data collection, manifest permissions unchanged.
+
+What changed in the add-on (src/background, src/content, extension/prompt, extension/popup):
+- Secret fields: the outline no longer includes the value of a password, card number or code field in the accessible name of an element around it. More fields are recognised by name or label, also in web components (src/content/secrets.ts).
+- Screenshots: the page zoom is taken into account, so the grey boxes over secret fields and unapproved frames are drawn in the right place, and embedded frames are measured again during and after the capture. about:blank windows are not captured.
+- Stop: pressing Stop also voids calls that wait their turn, waits, and clicks held up by a busy page.
+- Unapproved pages: messages name only the origin. Going back or forward into a site approved for reading only asks the user first.
+- Permission window: buttons become active 0.8 s after the last key press, and stay in view. The toolbar button shows "?" while a question waits.
+- "Ask before sending, buying or deleting": the user's answer is tied to the element that was shown, and more button names count.
+- Activity log (storage.local): the agent's own summaries are no longer stored, and those of earlier versions are removed when the log is loaded.
+- Simulated input follows Firefox more closely: disabled controls, double clicks, number fields, Enter and Tab.
+
+Foxwright lets a user-installed local AI agent operate tabs in a dedicated Foxwright tab group. Page content travels only through runtime.connectNative('foxwright') to the helper the user installs (npx foxwright-firefox@0.10.0 setup; source in host/). The extension does nothing until the helper is installed and an agent connects.
+
+Permissions (unchanged): nativeMessaging (the only data channel, to the local helper); <all_urls> and scripting (packaged scripts in agent tabs, only after the user approves the site in an extension-owned window); tabs/tabGroups (the agent's own tab group); webNavigation (frame-origin checks, page loads); webRequest (non-blocking, read_network_requests); storage; alarms.
+
+This listed build cannot execute agent-supplied JavaScript strings; javascript_tool is compiled out. All injected code is packaged. Private tabs are refused. The activity log stays on the device.
+
+Scripts are bundled with esbuild; the source ZIP's BUILDING.txt rebuilds a byte-identical add-on. To test: npm ci --prefix host && npm run build --prefix host && node host/dist/foxwright.mjs setup, connect an MCP client and ask it to read a page; approve the site when the window appears.
+```
+
 ### 0.9.1 reviewer notes (ready to paste)
 
 Under 3,000 characters, ready to paste. The user-facing version notes are in [amo/LISTING.md](amo/LISTING.md) ("Release notes for 0.9.1").

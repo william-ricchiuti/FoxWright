@@ -4,10 +4,10 @@ import { VERSION, FULL, PAUSED_MSG, state, loadSettings, saveSettings, publicSta
 import { connect, reconnectNow, onRequest, send, getDoctorReport } from './native.js';
 import { tools, adoptOpenedTab, clearApprovals } from './tools.js';
 import { groupTabs, isAllowed, originOf, injectPageHooks, noteAgentActivity, forgetSite, noteGroupChange } from './tabs.js';
-import { handlePromptMessage, denyAllPrompts, abandonPrompts } from './prompt.js';
+import { handlePromptMessage, denyAllPrompts, abandonPrompts, showQuestion } from './prompt.js';
 import { startNetLog } from './netlog.js';
 import { startUpdateGuard } from './update.js';
-import { loadLog, flushLog, logEvent, describeForLog, summaryForLog, resultOfError, logOrigin, readLog, clearLog, setLogEnabled, logEnabled } from './actionlog.js';
+import { loadLog, flushLog, logEvent, describeForLog, resultOfError, logOrigin, readLog, clearLog, setLogEnabled, logEnabled } from './actionlog.js';
 
 const NOT_RUN_MSG = 'Cancelled: the AI client stopped waiting for this call before Foxwright ran it. Nothing was done.';
 const PUBLIC_TOOLS = new Set(['tabs_context_mcp', 'tabs_create_mcp', 'tabs_close_mcp', 'navigate', 'read_page', 'find', 'form_input', 'get_page_text', 'computer', 'javascript_tool', 'read_console_messages', 'read_network_requests', 'handle_dialog', 'resize_window', 'file_upload']);
@@ -20,6 +20,9 @@ const ready = new Promise(r => { markReady = r; });
 // cancelled it, or disconnected) before the call has run.
 onRequest(async (tool, args, ctl) => {
   await ready;
+  // Stop ends what was sent before it, also what still waits its turn: a Resume doesn't bring it back.
+  const gen = state.pauseGen;
+  const stopped = () => state.paused || state.pauseGen !== gen;
   const fn = tools[tool];
   if (!fn || (!PUBLIC_TOOLS.has(tool) && !tool.startsWith('_')))
     throw new Error(`Unknown tool ${tool}`);
@@ -44,7 +47,7 @@ onRequest(async (tool, args, ctl) => {
     // would otherwise interleave focus, typing and refs.
     result = await inTabQueue(tool, args?.tabId, () => {
       // Stop may have been pressed while this command waited behind another one.
-      if (state.paused && tool !== '_status' && tool !== '_pair_cancel')
+      if (stopped() && tool !== '_status' && tool !== '_pair_cancel')
         throw new Error(PAUSED_MSG);
       // Nobody waits for this call any more: don't run it. (Once it runs it is left to finish,
       // except that a permission or confirmation window it waits on is closed as not answered.)
@@ -55,15 +58,17 @@ onRequest(async (tool, args, ctl) => {
         const since = Date.now();
         // Close the windows this call waits on (not other calls'), and stop the page's input loop.
         ctl.onCancel = () => {
-          abandonPrompts(tabId, since);
-          if (tabId !== null && !UNQUEUED.has(tool)) // (an unqueued read runs beside another call's input)
+          // An unqueued read runs beside another call's action: that one's windows and input aren't its to end.
+          if (!UNQUEUED.has(tool) || !state.live.has(tabId))
+            abandonPrompts(tabId, since);
+          if (tabId !== null && !UNQUEUED.has(tool))
             browser.tabs.sendMessage(tabId, { foxwright: true, cmd: 'cancel' }).catch(() => {});
         };
       }
-      // What this request may still do is checked against the Stop count it started under.
+      // What this request may still do is checked against the Stop count it was sent under.
       // (One request per tab: the unqueued read-only tools run beside an action and must not take its
       // place here, or a Stop or cancel meant for the action would no longer reach it.)
-      const mine = { gen: state.pauseGen, ctl };
+      const mine = { gen, ctl };
       if (tabId !== null && !UNQUEUED.has(tool))
         state.live.set(tabId, mine);
       return Promise.resolve().then(() => fn(args)).finally(() => {
@@ -73,10 +78,10 @@ onRequest(async (tool, args, ctl) => {
     });
   } catch (e) {
     if (logged)
-      logAction(logTool, args, where, state.paused ? 'paused' : resultOfError(e));
+      logAction(logTool, args, where, stopped() ? 'paused' : resultOfError(e));
     // Stopped part-way (wait, typing, a permission window closed by Stop): one message, which
     // tells the agent not to carry on.
-    if (state.paused && !tool.startsWith('_'))
+    if (stopped() && !tool.startsWith('_'))
       throw new Error(PAUSED_MSG);
     throw friendlyTabError(e, args?.tabId);
   } finally {
@@ -84,7 +89,7 @@ onRequest(async (tool, args, ctl) => {
       noteAgentActivity(args?.tabId);
   }
   // Stop pressed while this command ran: don't report success for an interrupted action.
-  if (state.paused && !tool.startsWith('_')) {
+  if (stopped() && !tool.startsWith('_')) {
     logAction(logTool, args, where, 'paused');
     throw new Error(PAUSED_MSG);
   }
@@ -99,23 +104,25 @@ function siteForLog(tool, args = {}) {
     return Promise.resolve(logOrigin(args.url) || logOrigin('https://' + args.url));
   if (typeof args.tabId !== 'number')
     return Promise.resolve(null);
-  return browser.tabs.get(args.tabId).then(t => logOrigin(t.url || ''), () => null);
+  // Only for tabs the agent may use: a call that names one of the person's own or private tabs is
+  // refused, and must not leave that tab's site in the log. (The tab's own group number counts: the
+  // list of tabs is empty right after the event page restarts. No number: Firefox without tab groups.)
+  const ours = t => !t.incognito && (state.groupId !== null ? t.groupId === state.groupId : state.groupTabIds.has(t.id));
+  return browser.tabs.get(args.tabId).then(t => (ours(t) ? logOrigin(t.url || '') : null), () => null);
 }
 
 function logAction(tool, args = {}, where, result) {
-  // The agent's words, minus anything the log must not keep (full addresses, typed text, file names).
-  const own = summaryForLog(tool, args);
-  const text = own || describeForLog(tool, args);
+  const text = describeForLog(tool, args); // never the agent's own words: see actionlog.js
   if (!text)
     return;
   Promise.resolve(where).then((origin) => {
-    logEvent({ kind: 'action', origin: origin || undefined, tabId: args.tabId, text, own: !!own, result });
+    logEvent({ kind: 'action', origin: origin || undefined, tabId: args.tabId, text, result });
   }, () => {});
 }
 
-/** Status for our own pages: the shared public status plus the activity-log setting. */
+/** Status for our own pages: the shared public status plus the activity-log setting and the open questions. */
 function pageStatus() {
-  return { ...publicStatus(), logEnabled: logEnabled() };
+  return { ...publicStatus(), logEnabled: logEnabled(), questions: state.questions };
 }
 
 /** Foxwright's own one-line description of an agent action, for the popup when the agent gave none. */
@@ -201,15 +208,21 @@ async function openProblemReport() {
 async function pauseAgent() {
   state.paused = true;
   state.pauseGen++; // what was approved before this Stop stays stopped, even after Resume
+  // First, before anything that can wait or fail: real input ends only when the MCP server hears this.
+  try {
+    send({ type: 'event', event: 'paused' });
+  } catch { /* the helper has just gone; the rest of Stop still has to happen */ }
   clearApprovals();
   // Stop work already in progress, not just new commands: open permission windows are denied
   // and content scripts abandon typing/drag loops at their next step.
   denyAllPrompts();
-  for (const id of state.groupTabIds)
+  for (const id of new Set([...state.groupTabIds, ...state.live.keys()])) // also a tab dragged out of the group mid-action
     browser.tabs.sendMessage(id, { foxwright: true, cmd: 'cancel' }).catch(() => {});
-  await saveSettings();
-  await updateBadge();
-  send({ type: 'event', event: 'paused' });
+  try {
+    await saveSettings();
+  } finally {
+    await updateBadge();
+  }
 }
 
 browser.runtime.onMessage.addListener(async (msg, sender) => {
@@ -254,6 +267,9 @@ browser.runtime.onMessage.addListener(async (msg, sender) => {
       if (!state.managedConfirm)
         state.confirmActions = msg.on === true;
       break;
+    case 'show-question':
+      await showQuestion(msg.id).catch(() => {}); // answered or closed in the meantime
+      return pageStatus();
     case 'reconnect':
       reconnectNow();
       return pageStatus();

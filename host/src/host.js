@@ -438,7 +438,7 @@ function listen() {
           fs.unlinkSync(sp);
         } catch { /* ignore */ }
         if (++staleRetries > 20) {
-          serverError = `Helper could not listen on ${sp}${Buffer.byteLength(sp) > 100 ? ' (the path is too long for a socket; use a shorter home folder or set FOXWRIGHT_HOME to a short path)' : ''}.`;
+          serverError = `Helper could not listen on ${sp}${Buffer.byteLength(sp) > 100 ? ' (the path is too long for a socket: Foxwright needs a home folder with a shorter path)' : ''}.`;
           log(serverError);
           return;
         }

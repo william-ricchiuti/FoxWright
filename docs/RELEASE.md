@@ -8,18 +8,25 @@ The code side is automated. What's left needs your accounts. `X.Y.Z` below is th
 2. Run the checks that CI can't:
    ```sh
    export FIREFOX=/path/to/firefox
-   node test/agent-eval.mjs            # a real agent, about $4 of Claude usage with Opus 5.5; also --trusted, --ask
+   node test/agent-eval.mjs            # a real agent, about $6 of Claude usage with Opus 5.5; also --trusted, --ask
    bash scripts/mac-test.sh quick      # on the Mac
    ```
    and the items in [MANUAL-CHECKS.md](MANUAL-CHECKS.md) that the change touches.
-3. Set the version and date:
+3. Write the notes for addons.mozilla.org: `### X.Y.Z reviewer notes` in [AMO-SUBMISSION.md](AMO-SUBMISSION.md) and `## Release notes for X.Y.Z` in [amo/LISTING.md](amo/LISTING.md). The release stops before it publishes anything if one is missing. Then set the version and date:
    ```sh
-   node scripts/version.mjs bump X.Y.Z   # package.json, host/package.json, extension/manifest.json, CHANGELOG
+   node scripts/version.mjs bump X.Y.Z   # package.json, host/package.json, extension/manifest.json, server.json, CHANGELOG
    npm install && npm install --prefix host   # refresh the lockfiles
-   git commit -am "X.Y.Z" && git tag vX.Y.Z && git push && git push --tags
+   git commit -am "X.Y.Z" && git tag vX.Y.Z && git push origin main vX.Y.Z
    ```
 4. The tag starts `.github/workflows/release.yml`. It builds and lints everything once, attests every file, creates a GitHub release with `foxwright-store-X.Y.Z.zip`, `foxwright-full-X.Y.Z.zip` and `foxwright-source-X.Y.Z.zip` and the CHANGELOG section as notes, and, depending on the variables set in the one-time setup below, also signs the full build, submits the store build to AMO and publishes to npm. A failed signing of the full build does not stop the release; it is then published without the `.xpi`. If a later job fails, use **Re-run failed jobs** (the built files are kept for 3 days); a full re-run would rebuild, and AMO refuses the same version twice.
-5. With `AMO_SUBMIT` set, CI submits the store build with its source zip, the version's reviewer notes from [AMO-SUBMISSION.md](AMO-SUBMISSION.md) (`### X.Y.Z reviewer notes`) and its release notes from [amo/LISTING.md](amo/LISTING.md) (`## Release notes for X.Y.Z`), so write both before tagging; check the review on AMO. Otherwise submit it by hand (below).
+5. With `AMO_SUBMIT` set, CI submits the store build with its source zip, the version's reviewer notes from [AMO-SUBMISSION.md](AMO-SUBMISSION.md) (`### X.Y.Z reviewer notes`) and its release notes from [amo/LISTING.md](amo/LISTING.md) (`## Release notes for X.Y.Z`); check the review on AMO. Otherwise submit it by hand (below).
+6. Without `NPM_PUBLISH`, publish the helper to npm by hand (below).
+7. When npm has the new version, update the MCP Registry entry, which directories copy (it checks the npm package's `mcpName`). In the repository folder:
+   ```sh
+   mcp-publisher login github
+   mcp-publisher publish      # sends server.json
+   ```
+8. If the Description in [amo/LISTING.md](amo/LISTING.md) or [PRIVACY.md](../PRIVACY.md) changed since the last release, paste the new text on addons.mozilla.org (Edit Product Page → Description, and Privacy Policy). No script does this. The *AMO listing* workflow sends the summary, icon and screenshots.
 
 ## One-time setup
 
@@ -49,7 +56,7 @@ The npm package `foxwright-firefox` is the helper plus MCP server that `npx foxw
   ```
 - Then, for automatic publishing, use **trusted publishing** (no token): npmjs.com → `foxwright-firefox` → Settings → Trusted publishing → GitHub Actions, with owner `william-ricchiuti`, repository `FoxWright`, workflow `release.yml`, environment `npm`, and tick **Allow npm publish**. A new trusted publisher expires if it isn't used within 2 days, so set it up right before a release. npm adds provenance to every package published this way.
 - Then, in the package's Settings → Publishing access, choose **Require two-factor authentication and disallow tokens**, and delete any `NPM_TOKEN` repository secret.
-- The name `foxwright-firefox` was free on 2026-11-13 (the project was called Zenko, npm `zenko-firefox`, in 0.6.x, and Kitsune, npm `kitsune-firefox`, before that; deprecate `zenko-firefox` after publishing). If it's taken when you publish, change `name` in `host/package.json` and every `npx foxwright-firefox` in the README and docs.
+- The name `foxwright-firefox` was free on 2026-11-13 (the project was called Zenko, npm `zenko-firefox`, in 0.6.x, and Kitsune, npm `kitsune-firefox`, before that; deprecate both, so that people with an old install learn the new name: `npm deprecate kitsune-firefox "Renamed to foxwright-firefox: npx foxwright-firefox@latest setup"`, and the same for `zenko-firefox`). If it's taken when you publish, change `name` in `host/package.json` and every `npx foxwright-firefox` in the README and docs.
 - Check it worked on another machine, or after `npx clear-npx-cache`: `npx foxwright-firefox@latest doctor`.
 
 ### addons.mozilla.org
@@ -63,8 +70,7 @@ The npm package `foxwright-firefox` is the helper plus MCP server that `npx foxw
 2. On AMO: *Submit a New Add-on* (first time) or *Upload New Version*, choose **On this site** and **Firefox (desktop) only**, and upload the store zip.
 3. When asked for source code, upload the source zip.
 4. Paste the reviewer notes from [AMO-SUBMISSION.md](AMO-SUBMISSION.md), and (first time) the listing text and screenshots from [amo/LISTING.md](amo/LISTING.md).
-5. First time only: put the listing's address (AMO slug, e.g. `foxwright`) into README step 2 of Install.
-6. Expect a manual review, because of `nativeMessaging` + `<all_urls>`. That can take days to a few weeks.
+5. Expect a manual review, because of `nativeMessaging` + `<all_urls>`. That can take days to a few weeks.
 
 The full build (with `javascript_tool`) is not listed on AMO; AMO-SUBMISSION.md explains why. The release workflow signs it as "unlisted" and attaches the `.xpi` to the GitHub release.
 

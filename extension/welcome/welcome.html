@@ -47,6 +47,7 @@
     <h2 id="h-connect">2 · Connection</h2>
     <p class="status" role="status" aria-live="polite"><span class="dot wait" id="dot" aria-hidden="true"></span><span id="live">Looking for the helper…</span></p>
     <p id="diag" class="fine"></p>
+    <p id="app-state" role="status" hidden></p>
     <p class="fine" id="auto-note">This page notices the helper by itself within a few seconds. No need to restart Firefox.</p>
     <div class="row"><button id="retry" type="button">Check again</button></div>
   </section>
@@ -61,9 +62,9 @@
   <section class="card" aria-labelledby="h-control">
     <h2 id="h-control">How you stay in control</h2>
     <ul class="plain">
-      <li><b>You approve each site.</b> The first time the agent wants a site, Foxwright asks you in its own small window. <i>Allow this session</i> lasts until you quit Firefox, <i>Allow for 1 hour</i> ends after an hour, <i>Always allow</i> keeps it. <i>Read only</i> lets the agent look but not click or type. Change your answers later in the toolbar popup.</li>
+      <li><b>You approve each site.</b> The first time the agent wants a site, Foxwright asks you in its own small window. <i>Allow this session</i> lasts until you quit Firefox, <i>Allow for 1 hour</i> ends after an hour, <i>Always allow</i> keeps it. <i>Read only</i> lets the agent look but not click or type. To change an answer later, remove the site with ✕ in the toolbar popup; Foxwright then asks again.</li>
       <li><b>The agent has its own tabs.</b> It works only in the <span class="group-swatch" aria-hidden="true"></span>orange “Foxwright” tab group. Drag a tab into the group to share it.</li>
-      <li><b>Stop it at any time.</b> Press <b>Stop</b> on the page while the agent works, <b>Pause</b> in the toolbar popup, or <kbd id="stop-key">Alt+Shift+K</kbd>. Nothing happens until you resume.</li>
+      <li><b>Stop it at any time.</b> Press <b>Stop</b> on the page while the agent works, <b>Pause</b> in the toolbar popup, or <kbd id="stop-key">Alt+Shift+K</kbd><span id="stop-key-none" hidden>a keyboard shortcut (none is set now: in about:addons, open the gear menu and choose Manage Extension Shortcuts)</span>. Nothing happens until you resume.</li>
       <li><b>See what it did.</b> The <a href="../log/log.html" id="open-log">activity log</a> lists the agent's actions and your answers.</li>
     </ul>
   </section>

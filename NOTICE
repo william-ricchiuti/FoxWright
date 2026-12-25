@@ -8,5 +8,7 @@ vendor/playwright/NOTICE.
 
 Modifications to Playwright: Foxwright's build (scripts/build.mjs) patches the vendored
 files while bundling. The patches (1) report contenteditable roots as textboxes,
-(2) hide password field values, and (3) read closed shadow roots through Firefox's
-openOrClosedShadowRoot. vendor/playwright/README.md lists them.
+(2) hide the values of password and other secret fields, on the field itself
+and in the names of the elements around it, and (3) read closed shadow roots
+through Firefox's openOrClosedShadowRoot. vendor/playwright/README.md lists
+them.

@@ -34,7 +34,40 @@ const PATCHES = [
   {
     file: 'vendor/playwright/injected/ariaSnapshot.ts',
     find: "if (element.type !== 'checkbox' && element.type !== 'radio' && element.type !== 'file')\n      result.children = [element.value];",
-    replace: "if (element.type !== 'checkbox' && element.type !== 'radio' && element.type !== 'file')\n      // [foxwright patch] never show password or other secret values to the agent (Firefox autofills saved logins into the DOM).\n      result.children = [(element.type === 'password' || (globalThis as any).__foxwrightSecret?.(element)) ? ((globalThis as any).__foxwrightSecretText?.(element) ?? (element.value ? `(password, ${element.value.length} characters)` : '')) : element.value];",
+    replace: "if (element.type !== 'checkbox' && element.type !== 'radio' && element.type !== 'file')\n      // [foxwright patch] never show password or other secret values to the agent (Firefox autofills saved logins into the DOM). Ask first: that also remembers the field for when the page shows its value.\n      result.children = [((globalThis as any).__foxwrightSecret?.(element) || element.type === 'password') ? ((globalThis as any).__foxwrightSecretText?.(element) ?? (element.value ? `(password, ${element.value.length} characters)` : '')) : element.value];",
+  },
+  {
+    file: 'vendor/playwright/injected/ariaSnapshot.ts',
+    find: '    processElement(childAriaNode || ariaNode, element, ariaChildren, visible);',
+    replace: `    // [foxwright patch] a masked textarea or rich editor holds its text in its content: show the marker instead.
+    if (element.nodeName !== 'INPUT' && (globalThis as any).__foxwrightSecret?.(element)) {
+      if (childAriaNode)
+        childAriaNode.children = [(globalThis as any).__foxwrightSecretText?.(element) ?? ''];
+      return;
+    }
+    processElement(childAriaNode || ariaNode, element, ariaChildren, visible);`,
+  },
+  // An element named by its content or label takes in the value of a field inside it
+  // (<label><input type=checkbox> I have a code <input name=otp></label>). A secret field adds nothing.
+  {
+    file: 'vendor/playwright/injected/roleUtils.ts',
+    find: '    if (!isOwnLabel && !isOwnLabelledBy) {\n',
+    replace: `    if (!isOwnLabel && !isOwnLabelledBy) {
+      // [foxwright patch] never put a password or other secret value into another element's name.
+      if ((globalThis as any).__foxwrightSecret?.(element)) {
+        options.visitedElements.add(element);
+        return compositeString('', element, options.collectElements);
+      }
+`,
+  },
+  {
+    file: 'vendor/playwright/injected/roleUtils.ts',
+    find: 'function innerAccumulatedElementText(element: Element, options: AccessibleNameOptions): CompositeString {\n',
+    replace: `function innerAccumulatedElementText(element: Element, options: AccessibleNameOptions): CompositeString {
+  // [foxwright patch] the same for a masked textarea or rich editor, whose content is its value.
+  if ((globalThis as any).__foxwrightSecret?.(element))
+    return emptyCompositeString();
+`,
   },
   // [foxwright patch] see closed shadow roots too. Firefox gives content scripts `openOrClosedShadowRoot`.
   ...['ariaSnapshot.ts', 'roleUtils.ts'].map(f => ({
@@ -45,7 +78,7 @@ const PATCHES = [
   })),
 ];
 
-const patchPlugin = {
+export const patchPlugin = {
   name: 'foxwright-vendor-patches',
   setup(build) {
     build.onLoad({ filter: /vendor[\\/]playwright[\\/].*\.ts$/ }, async (args) => {

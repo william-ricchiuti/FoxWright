@@ -17,11 +17,11 @@ import { fileURLToPath } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const GAPS = ['e2e-gaps-boundary', 'e2e-gaps-fuzz', 'e2e-gaps-hostile', 'e2e-gaps-persistence', 'e2e-gaps-secrets', 'e2e-gaps-stop', 'e2e-gaps-trusted', 'e2e-gaps-windows'];
-const OFFLINE = ['mcp-offline', 'socket-auth', 'socket-hostile', 'compat-offline', 'setup-doctor', 'startup-guards', 'bidi-connect', 'rename-cleanup', 'actionlog-privacy', 'capture-zoom', 'typing', 'page-actions', 'background-rules', 'agent-feature-verifiers', 'upload-refusals', 'pdf-text', 'pdf-fuzz --no-fuzz'];
+const OFFLINE = ['mcp-offline', 'mcp-input', 'socket-auth', 'socket-hostile', 'socket-select', 'compat-offline', 'setup-doctor', 'startup-guards', 'bidi-connect', 'rename-cleanup', 'actionlog-privacy', 'capture-zoom', 'typing', 'page-actions', 'page-outline', 'background-rules', 'background-guards', 'unapproved-pages', 'agent-feature-verifiers', 'upload-refusals', 'screens', 'pdf-text', 'pdf-fuzz --no-fuzz'];
 const GROUPS = {
   gaps: GAPS,
   offline: OFFLINE,
-  all: [...OFFLINE, 'e2e', 'e2e+trusted', 'e2e-safety', 'e2e-permissions', 'e2e-store', 'e2e-resilience', 'e2e-multi', 'e2e-onboarding', 'e2e-storebuild', 'e2e-storebuild+trusted', 'e2e-permission-modes', 'e2e-zoom-number', ...GAPS, 'e2e-idle'],
+  all: [...OFFLINE, 'e2e', 'e2e+trusted', 'e2e-safety', 'e2e-permissions', 'e2e-store', 'e2e-resilience', 'e2e-multi', 'e2e-onboarding', 'e2e-storebuild', 'e2e-storebuild+trusted', 'e2e-permission-modes', 'e2e-zoom-number', 'e2e-stop-and-input', ...GAPS, 'e2e-idle'],
 };
 const HEADFUL = new Set(GAPS);
 

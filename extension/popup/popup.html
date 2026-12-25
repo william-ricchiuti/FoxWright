@@ -15,6 +15,11 @@
     </div>
   </header>
 
+  <section id="waiting" class="card alert" hidden aria-label="Waiting for you">
+    <p role="status"><strong>Waiting for your answer:</strong> <span id="waiting-for"></span></p>
+    <button id="show-question" type="button" class="primary">Show</button>
+  </section>
+
   <button id="pause" class="ghost" type="button" aria-keyshortcuts="Alt+Shift+K">Pause the agent <small id="pause-key">(Alt+Shift+K)</small></button>
 
   <section id="paused" class="card paused" hidden aria-labelledby="paused-title">
@@ -34,17 +39,20 @@
     <div class="btns"><button id="help" type="button" class="primary">Setup help</button><button id="retry" type="button">Try again</button></div>
   </section>
 
-  <section id="version-warn" class="card warn" hidden aria-labelledby="version-text">
-    <p id="version-text"></p>
-    <pre id="version-cmd" hidden><code id="version-cmd-text"></code></pre>
+  <section id="version-warn" class="card warn" hidden aria-label="Versions"></section>
+
+  <section id="no-access" class="card warn" hidden aria-label="Website access">
+    <p>Firefox's add-on settings have turned off Foxwright's access to websites, so the agent can't use the sites below, except any you allowed in those settings.</p>
+    <p class="fine">To turn it back on: open about:addons, choose Foxwright, then Permissions.</p>
   </section>
 
   <section class="card" aria-labelledby="sites-title">
-    <h2 id="sites-title">Site access</h2>
+    <h2 id="sites-title" tabindex="-1">Site access</h2>
     <div role="radiogroup" aria-labelledby="sites-title">
       <label class="choice"><input type="radio" name="mode" value="ask"> <span><b>Ask on each new site</b><br><small>You approve every site before the agent can read or touch it.</small></span></label>
       <label class="choice"><input type="radio" name="mode" value="all"> <span><b>Allow all sites</b><br><small>No prompts. Only choose this if you trust the agent you've connected.</small></span></label>
     </div>
+    <p id="all-note" class="fine" hidden>All sites are allowed now. The approvals below count again when you switch back to asking.</p>
     <ul id="sites" aria-label="Approved sites"></ul>
     <label class="choice"><input type="checkbox" id="confirm-actions"> <span><b>Ask before sending, buying or deleting</b><br><small>Confirm each form submission and each button like Send, Pay or Delete.</small></span></label>
   </section>

@@ -16,6 +16,9 @@ const OLD_HOST_NAME = 'zenko';
 const OLD_REG_KEY = `HKCU\\Software\\Mozilla\\NativeMessagingHosts\\${OLD_HOST_NAME}`;
 const STORE_URL = 'https://addons.mozilla.org/firefox/addon/foxwright/';
 const CLIENTS_URL = 'https://github.com/william-ricchiuti/FoxWright/blob/main/docs/CLIENTS.md';
+// Linux inside Windows. Firefox on Windows can't see anything installed there.
+const isWSL = process.platform === 'linux' && !!process.env.WSL_DISTRO_NAME;
+const WSL_FIX = `If your Firefox is the Windows one, run setup in a Windows terminal (PowerShell) instead, and connect an AI app that runs on Windows: ${SETUP_LATEST}`;
 const VERSION = typeof __FOXWRIGHT_VERSION__ !== 'undefined' ? __FOXWRIGHT_VERSION__ : '0.0.0';
 // Colour only on a terminal, and never with NO_COLOR (https://no-color.org): AI agents, logs and
 // pasted output get plain text instead of escape codes.
@@ -209,10 +212,12 @@ export function nodeCandidates({ execPath = process.execPath, env = process.env,
   return { stable, shims };
 }
 
+const isObj = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
+
 /**
- * Claude Desktop's settings file: { cfg, text } (cfg is {} when there is no file yet), or { error }
- * when the file is there but can't be used as it is. An unreadable file must never be taken for
- * an empty one: writing it back would drop the user's other MCP servers.
+ * A Claude Desktop settings file: { cfg, text } (cfg is {} when there is no file yet), or { error, text }
+ * when the file is there but can't be used as it is (no text if it can't be read). An unreadable
+ * file must never be taken for an empty one: writing it back would drop the user's other MCP servers.
  */
 function readDesktopConfig(cfgPath) {
   let text;
@@ -227,11 +232,10 @@ function readDesktopConfig(cfgPath) {
   try {
     cfg = JSON.parse(text.replace(/^\uFEFF/, ''));
   } catch (e) {
-    return { error: `isn't valid JSON (${e.message})` };
+    return { error: `isn't valid JSON (${e.message})`, text };
   }
-  const isObj = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
   if (!isObj(cfg) || (cfg.mcpServers !== undefined && !isObj(cfg.mcpServers)))
-    return { error: "doesn't have the expected shape (a JSON object with an \"mcpServers\" object)" };
+    return { error: "doesn't have the expected shape (a JSON object with an \"mcpServers\" object)", text };
   return { cfg, text };
 }
 
@@ -285,6 +289,71 @@ function backupOnce(file) {
       if (e.code !== 'EEXIST')
         throw e;
     }
+  }
+}
+
+/**
+ * With `sudo`, setup would fill the person's home folder with files of root, which their Firefox and
+ * their next setup then can't use. True only when sudo was used and the home folder is someone
+ * else's: root in a container or on a CI machine has its own home folder and may go on.
+ */
+export function wrongUser({ uid = process.getuid?.(), env = process.env, home = os.homedir() } = {}) {
+  if (uid !== 0 || !env.SUDO_USER)
+    return false;
+  try {
+    return fs.statSync(home).uid !== 0;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Which of `dirs` (or, for one that doesn't exist yet, the folder it would be made in) this user can't
+ * write to: null, or { text, fix } to show. The usual cause is an earlier setup run with sudo.
+ */
+function notWritable(dirs) {
+  if (isWin)
+    return null;
+  const uid = process.getuid(), home = os.homedir();
+  const owner = (p) => fs.statSync(p).uid;
+  const inHome = (p) => (realpath(p) || p).startsWith((realpath(home) || home) + path.sep);
+  const blocked = [], mine = [];
+  for (let d of dirs) {
+    // A folder inside one that is closed to this user looks missing too: that one is then named.
+    while (!fs.existsSync(d) && path.dirname(d) !== d)
+      d = path.dirname(d);
+    try {
+      fs.accessSync(d, fs.constants.R_OK | fs.constants.W_OK | fs.constants.X_OK);
+      continue;
+    } catch { /* blocked */ }
+    if (owner(d) !== uid && inHome(d)) {
+      while (inHome(path.dirname(d)) && owner(path.dirname(d)) === owner(d)) // ~/.mozilla, if that isn't theirs either
+        d = path.dirname(d);
+      mine.push(d);
+    }
+    blocked.push(d);
+  }
+  if (!blocked.length)
+    return null;
+  const names = [...new Set(blocked)].join(' and ');
+  if (mine.length !== blocked.length)
+    return { text: `Foxwright can't write to ${names}`, fix: `Check who owns ${names} and make it writable for you, then run this command again.` };
+  const take = [...mine, ...claudeDesktopConfigPaths().filter(f => fs.existsSync(f) && owner(f) !== uid && inHome(f))];
+  return {
+    text: `Foxwright can't use ${names}: it belongs to another user, usually because setup was once run with sudo`,
+    fix: `Make it yours again:  sudo chown -R "$(id -un)" ${[...new Set(take)].map(shellQuote).join(' ')}\n     Then run this command again, without sudo.`,
+  };
+}
+/** Stop setup or uninstall before it changes anything if this user can't do it. */
+function requireOwnFolders(command, dirs) {
+  if (wrongUser()) {
+    console.error(`Run this without sudo: Foxwright belongs in your own home folder, and files made there by the administrator (root) would keep Firefox from starting it. Nothing was changed.\n    ${command}`);
+    process.exit(1);
+  }
+  const no = notWritable(dirs);
+  if (no) {
+    console.error(`${no.text}. Nothing was changed.\n  ${no.fix}`);
+    process.exit(1);
   }
 }
 
@@ -361,21 +430,33 @@ export function mcpCommand() {
 }
 
 /** The launcher Firefox runs: tries each Node in turn, then `node` on PATH, else says why it can't start. */
-export function launcherScript(nodes, app = appScript(), log = logPath(), { win = isWin, dir = path.dirname(wrapperPath()) } = {}) {
+export function launcherScript(nodes, app = appScript(), log = logPath(), { win = isWin, dir = path.dirname(wrapperPath()), env = process.env } = {}) {
   const noNode = `Foxwright: no Node.js found (tried ${nodes.join(', ')} and node on PATH). Install Node.js 20 or newer, then run: ${SETUP_LATEST}`;
   if (win) {
-    const bat = (s) => s.replace(/%/g, '%%');
+    const esc = (s) => s.replace(/%/g, '%%');
     // cmd.exe reads a .bat in the OEM code page, not UTF-8: a profile path like C:\Users\José written
     // here would come out mangled. Files in the launcher's own folder are named relative to it
     // instead (%~dp0 is that folder, ending in a backslash), so no profile path is written for them.
+    // Other files under the profile (a Node.js from fnm, nvm or scoop) go by the variable Windows
+    // keeps that folder in, when their path isn't plain ASCII.
+    const bat = (p) => {
+      if (/[^\x20-\x7e]/.test(p)) {
+        for (const name of ['LOCALAPPDATA', 'APPDATA', 'USERPROFILE']) {
+          const base = (env[name] || '').replace(/\\+$/, '');
+          if (base && p.toLowerCase().startsWith(base.toLowerCase() + '\\'))
+            return `%${name}%${esc(p.slice(base.length))}`;
+        }
+      }
+      return esc(p);
+    };
     const own = (p) => {
       const rel = path.win32.relative(dir, p);
-      return rel && !rel.startsWith('..') && !path.win32.isAbsolute(rel) ? `%~dp0${bat(rel)}` : bat(p);
+      return rel && !rel.startsWith('..') && !path.win32.isAbsolute(rel) ? `%~dp0${esc(rel)}` : bat(p);
     };
     return [
       '@echo off',
       `rem Foxwright helper launcher, written by \`foxwright setup\` ${VERSION}. Firefox runs it to start the helper.`,
-      `rem nodes: ${JSON.stringify(nodes)}`,
+      `rem nodes: ${JSON.stringify(nodes).replace(/[^\x20-\x7e]/g, ch => `\\u${ch.charCodeAt(0).toString(16).padStart(4, '0')}`)}`,
       'set "FW_NODE="',
       ...nodes.map(n => `if not defined FW_NODE if exist "${bat(n)}" set "FW_NODE=${bat(n)}"`),
       'if not defined FW_NODE for %%I in (node.exe) do if not "%%~$PATH:I"=="" set "FW_NODE=%%~$PATH:I"',
@@ -457,6 +538,43 @@ function claudeDesktopConfigPath() {
   if (isWin)
     return path.join(process.env.APPDATA || path.join(home, 'AppData', 'Roaming'), 'Claude', 'claude_desktop_config.json');
   return path.join(home, '.config', 'Claude', 'claude_desktop_config.json');
+}
+
+/**
+ * The environment variables of Claude Code's own Foxwright entry, as `claude mcp add` options: setup
+ * removes that entry and adds it again, and settings like FOXWRIGHT_TRUSTED=0 must survive that.
+ */
+function claudeCodeEnvArgs() {
+  let env = null;
+  try {
+    env = JSON.parse(fs.readFileSync(path.join(process.env.CLAUDE_CONFIG_DIR || os.homedir(), '.claude.json'), 'utf8')).mcpServers.foxwright.env;
+  } catch { /* no entry */ }
+  return Object.entries(isObj(env) ? env : {}).filter(([, v]) => typeof v === 'string').flatMap(([k, v]) => ['--env', `${k}=${v}`]);
+}
+
+/** Folders of installed Windows apps (MSIX packages) whose name matches: %LOCALAPPDATA%\Packages\<name>. */
+function packageDirs(re) {
+  if (!isWin)
+    return [];
+  const dir = path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local'), 'Packages');
+  try {
+    return fs.readdirSync(dir).filter(n => re.test(n)).map(n => path.join(dir, n));
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Every settings file Claude Desktop may read, the usual one first. On Windows it can be installed as
+ * a package, and Windows then keeps the AppData files the app creates in the package's own folder
+ * and opens that copy first. Only while there is no such copy does the app get the usual file, so
+ * a copy is listed only if it exists: creating one would hide the servers in the usual file.
+ * (https://learn.microsoft.com/windows/msix/desktop/desktop-to-uwp-behind-the-scenes; the package
+ * name is from user reports. Not tried on a real Windows computer yet.)
+ */
+function claudeDesktopConfigPaths() {
+  return [claudeDesktopConfigPath(), ...packageDirs(/^Claude_[a-z0-9]+$/i)
+    .map(d => path.join(d, 'LocalCache', 'Roaming', 'Claude', 'claude_desktop_config.json')).filter(f => fs.existsSync(f))];
 }
 
 /** A Claude Desktop config with nothing in it but an empty mcpServers (what setup creates, minus Foxwright). */
@@ -544,18 +662,22 @@ function removeOldInstall(old, label, { quiet = false } = {}) {
       }
     } catch { /* not registered */ }
   }
-  const cfgPath = claudeDesktopConfigPath();
-  try {
-    const cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
-    const e = cfg.mcpServers?.[old];
-    if (e && JSON.stringify(e.args || []).match(oldHelper)) {
-      delete cfg.mcpServers[old];
-      backupOnce(cfgPath);
-      writeUserFile(cfgPath, JSON.stringify(cfg, null, 2) + '\n');
-      did.claudeDesktop = true;
-      say(`Removed the old "${old}" entry from Claude Desktop (${cfgPath}).`);
+  for (const cfgPath of claudeDesktopConfigPaths()) {
+    const { cfg, text, error } = readDesktopConfig(cfgPath);
+    const e = cfg?.mcpServers?.[old];
+    try {
+      if (e && Array.isArray(e.args) && e.args.some(a => oldHelper.test(a))) {
+        delete cfg.mcpServers[old];
+        backupOnce(cfgPath);
+        writeUserFile(cfgPath, JSON.stringify(cfg, null, 2) + '\n');
+        did.claudeDesktop = true;
+        say(`Removed the old "${old}" entry from Claude Desktop (${cfgPath}).`);
+      } else if (error && !quiet && oldHelper.test((text || '').replace(/\\\\/g, '\\')))
+        console.log(c.warn(`Couldn't remove the old "${old}" entry from Claude Desktop (${cfgPath} ${error}). Delete it there yourself.`));
+    } catch (err) {
+      console.log(c.warn(`Couldn't remove the old "${old}" entry from Claude Desktop (${err.message}). Delete it from ${cfgPath} yourself.`));
     }
-  } catch { /* no config */ }
+  }
   // Our files in the old folder, then the folder only if nothing else is left in it.
   if (fs.existsSync(oldApp) || fs.existsSync(path.join(oldDir, old + (isWin ? '-host.bat' : '-host')))) {
     did.found = true;
@@ -659,8 +781,9 @@ export function signalablePid(pid) {
 }
 
 /**
- * For a helper from before 0.8 (it answers without the key handshake, so its pid is only a claim):
- * true if that process's command line runs that install's helper script. Not checked on Windows.
+ * True if that process's command line runs that install's helper script. For a pid that is only a
+ * claim: one a helper from before 0.8 answers (it does no key handshake), or one in a registry file.
+ * Not checked on Windows.
  */
 function runsHelperScript(pid, dir, name) {
   if (isWin)
@@ -731,6 +854,7 @@ export async function setup(flags) {
     process.exit(1);
   }
 
+  requireOwnFolders([SETUP_LATEST, ...flags].join(' '), [foxwrightDir(), appDir(), nativeManifestDir()]);
   if (!takeSetupLock()) {
     console.error(`Another Foxwright setup is running right now (${path.join(foxwrightDir(), 'setup.lock')}). Wait for it to finish, then run this command again if you still need to.`);
     process.exit(1);
@@ -824,9 +948,13 @@ export async function setup(flags) {
       console.log(c.warn('Found Snap or Flatpak Firefox (Ubuntu\'s built-in Firefox is a Snap). Its sandbox usually can\'t start this helper, so Foxwright would stay at "Helper not found". If that is the Firefox you use, install Firefox from Mozilla\'s .deb repository or tarball and add Foxwright to it: https://support.mozilla.org/kb/install-firefox-linux'));
   }
 
+  if (isWSL)
+    console.log(c.warn(`This is WSL (Linux inside Windows): only a Firefox that runs inside WSL can use this helper. ${WSL_FIX}`));
+
   // 4. Hook up AI clients. A failure here never undoes the steps above: say what to run instead.
   const { command, args } = mcpCommand();
-  const claudeCodeCmd = displayCmd(['claude', 'mcp', 'add', '--scope', 'user', 'foxwright', '--', command, ...args]);
+  const addToClaudeCode = ['mcp', 'add', '--scope', 'user', 'foxwright', ...claudeCodeEnvArgs(), '--', command, ...args];
+  const claudeCodeCmd = displayCmd(['claude', ...addToClaudeCode]);
   const hooked = []; // AI clients setup connected just now
   if (flags.includes('--claude-code') || flags.includes('--all')) {
     const claude = which('claude');
@@ -835,7 +963,7 @@ export async function setup(flags) {
         runClaude(claude, ['mcp', 'remove', '--scope', 'user', 'foxwright'], { stdio: 'ignore' });
       } catch { /* not there yet */ }
       try {
-        runClaude(claude, ['mcp', 'add', '--scope', 'user', 'foxwright', '--', command, ...args], { stdio: 'inherit' });
+        runClaude(claude, addToClaudeCode, { stdio: 'inherit' });
         console.log(c.ok('Added Foxwright to Claude Code (user scope).'));
         hooked.push('Claude Code');
       } catch (e) {
@@ -846,49 +974,59 @@ export async function setup(flags) {
     }
   }
   if (flags.includes('--claude-desktop') || flags.includes('--all')) {
-    const cfgPath = claudeDesktopConfigPath();
+    const cfgPaths = claudeDesktopConfigPaths();
+    const folder = path.dirname(cfgPaths[0]);
     // There is no official Claude Desktop for Linux: don't invent a config folder for it.
-    if (process.platform === 'linux' && !fs.existsSync(path.dirname(cfgPath))) {
-      console.log(c.warn(`Skipped Claude Desktop: ${path.dirname(cfgPath)} doesn't exist yet. If you use Claude Desktop, open it once, then run setup again.`));
+    if (process.platform === 'linux' && !fs.existsSync(folder)) {
+      console.log(c.warn(`Skipped Claude Desktop: ${folder} doesn't exist yet. If you use Claude Desktop, open it once, then run setup again.`));
     } else {
-      try {
-        const { cfg, text, error } = readDesktopConfig(cfgPath);
-        if (error)
-          throw new Error(`the file ${error}; it was left as it is`);
-        cfg.mcpServers = cfg.mcpServers || {};
-        cfg.mcpServers.foxwright = { command, args };
-        const next = JSON.stringify(cfg, null, 2) + '\n';
-        // Nothing to change (setup run again): leave the file and its backup alone.
-        if (next !== text) {
-          mkdirTracked(path.dirname(cfgPath), created);
-          backupOnce(cfgPath);
-          writeUserFile(cfgPath, next);
+      const added = [];
+      for (const cfgPath of cfgPaths) {
+        try {
+          const { cfg, text, error } = readDesktopConfig(cfgPath);
+          if (error)
+            throw new Error(`the file ${error}; it was left as it is`);
+          cfg.mcpServers = cfg.mcpServers || {};
+          // What the person added to the entry stays, such as "env" (FOXWRIGHT_TRUSTED, FOXWRIGHT_GIF_DIR).
+          const had = cfg.mcpServers.foxwright;
+          cfg.mcpServers.foxwright = { ...(isObj(had) ? had : {}), command, args };
+          const next = JSON.stringify(cfg, null, 2) + '\n';
+          // Nothing to change (setup run again): leave the file and its backup alone.
+          if (next !== text) {
+            mkdirTracked(path.dirname(cfgPath), created);
+            backupOnce(cfgPath);
+            writeUserFile(cfgPath, next);
+          }
+          added.push(cfgPath);
+        } catch (e) {
+          console.log(c.warn(`Couldn't add Foxwright to Claude Desktop (${e.message}). Add it to ${cfgPath} yourself (see below).`));
         }
-        console.log(c.ok(`Added Foxwright to Claude Desktop (${cfgPath}). Quit Claude Desktop completely (not just its window) and open it again to load it.`));
-        hooked.push('Claude Desktop');
-      } catch (e) {
-        console.log(c.warn(`Couldn't add Foxwright to Claude Desktop (${e.message}). Add it to ${cfgPath} yourself (see below).`));
       }
+      if (added.length)
+        console.log(c.ok(`Added Foxwright to Claude Desktop (${added.join(' and ')}). Quit Claude Desktop completely (not just its window) and open it again to load it.`));
+      if (added.length === cfgPaths.length)
+        hooked.push('Claude Desktop');
     }
   } else {
     // No flag, but Claude Desktop already has a Foxwright entry: keep it pointing at the Node.js
     // chosen now (a Node upgrade removes the old path). Never adds the entry or the file.
-    const cfgPath = claudeDesktopConfigPath();
-    try {
-      const { cfg } = readDesktopConfig(cfgPath);
-      const e = cfg?.mcpServers?.foxwright;
-      // Only an entry that runs our installed helper (what setup writes): one the user wrote by
-      // hand, for example with npx, is theirs and stays as it is.
-      const ours = e && typeof e === 'object' && Array.isArray(e.args) && e.args[0] === appScript();
-      if (ours && (e.command !== command || JSON.stringify(e.args) !== JSON.stringify(args))) {
-        const was = displayCmd([String(e.command), ...(Array.isArray(e.args) ? e.args.map(String) : [])]);
-        cfg.mcpServers.foxwright = { ...e, command, args };
-        backupOnce(cfgPath);
-        writeUserFile(cfgPath, JSON.stringify(cfg, null, 2) + '\n');
-        console.log(c.ok(`Updated Foxwright's entry in Claude Desktop (${cfgPath}): it now starts ${displayCmd([command, ...args])} (was ${was}). Quit Claude Desktop completely and open it again to load it.`));
+    for (const cfgPath of claudeDesktopConfigPaths()) {
+      try {
+        const { cfg } = readDesktopConfig(cfgPath);
+        const e = cfg?.mcpServers?.foxwright;
+        // Only an entry that runs our installed helper (what setup writes): one the user wrote by
+        // hand, for example with npx, is theirs and stays as it is.
+        const ours = e && typeof e === 'object' && Array.isArray(e.args) && e.args[0] === appScript();
+        if (ours && (e.command !== command || JSON.stringify(e.args) !== JSON.stringify(args))) {
+          const was = displayCmd([String(e.command), ...(Array.isArray(e.args) ? e.args.map(String) : [])]);
+          cfg.mcpServers.foxwright = { ...e, command, args };
+          backupOnce(cfgPath);
+          writeUserFile(cfgPath, JSON.stringify(cfg, null, 2) + '\n');
+          console.log(c.ok(`Updated Foxwright's entry in Claude Desktop (${cfgPath}): it now starts ${displayCmd([command, ...args])} (was ${was}). Quit Claude Desktop completely and open it again to load it.`));
+        }
+      } catch (e) {
+        console.log(c.warn(`Couldn't update Foxwright's entry in Claude Desktop (${e.message}). Run: ${SETUP_LATEST} --claude-desktop`));
       }
-    } catch (e) {
-      console.log(c.warn(`Couldn't update Foxwright's entry in Claude Desktop (${e.message}). Run: ${SETUP_LATEST} --claude-desktop`));
     }
   }
   try {
@@ -926,7 +1064,7 @@ sometimes days after a helper release (Mozilla reviews each one). An older exten
      ${c.b('Claude Code:')}  ${claudeCodeCmd}
      ${c.b('Codex:')}        ${displayCmd(['codex', 'mcp', 'add', 'foxwright', '--', command, ...args])}
                    then add  tool_timeout_sec = 180  under [mcp_servers.foxwright] in ~/.codex/config.toml
-                   (Codex stops waiting after 60 s; Foxwright's permission window waits 2 minutes)
+                   (older Codex versions stop waiting after 60 s; Foxwright's permission window waits 2 minutes)
      ${c.b('OpenCode:')}     in ~/.config/opencode/opencode.json, inside "mcp":  "foxwright": ${JSON.stringify({ type: 'local', command: [command, ...args], enabled: true })}
      ${c.b('Gemini CLI:')}   ${displayCmd(['gemini', 'mcp', 'add', '--scope', 'user', 'foxwright', command, ...args])}
      ${c.b('VS Code:')}      ${vscode}
@@ -1115,7 +1253,10 @@ function profileRoots() {
   }
   if (isWin) {
     const ad = process.env.APPDATA || path.join(home, 'AppData', 'Roaming');
-    return [['Firefox', path.join(ad, 'Mozilla', 'Firefox')], ['LibreWolf', path.join(ad, 'librewolf')], ['Waterfox', path.join(ad, 'Waterfox')], ['Floorp', path.join(ad, 'Floorp')], ['Zen', path.join(ad, 'zen')]];
+    // Firefox from the Microsoft Store is a package with an AppData of its own
+    // (https://support.mozilla.org/kb/profiles-where-firefox-stores-user-data).
+    const store = packageDirs(/^Mozilla\.Firefox/i).map(d => ['Firefox', path.join(d, 'LocalCache', 'Roaming', 'Mozilla', 'Firefox')]);
+    return [['Firefox', path.join(ad, 'Mozilla', 'Firefox')], ...store, ['LibreWolf', path.join(ad, 'librewolf')], ['Waterfox', path.join(ad, 'Waterfox')], ['Floorp', path.join(ad, 'Floorp')], ['Zen', path.join(ad, 'zen')]];
   }
   return [
     ['Firefox', path.join(home, '.mozilla', 'firefox')],
@@ -1232,6 +1373,17 @@ export async function doctor({ share = false } = {}) {
   if (parseInt(process.versions.node) < 20)
     bad(`Node.js ${process.versions.node} is too old`, 'Install Node.js 20 or newer (the LTS version from https://nodejs.org), open a new terminal window, then run setup again.');
 
+  // Folders of another user (setup run with sudo) look like a missing install, and running setup again
+  // would only fail.
+  // (A registration that is there works, whoever keeps its folder.)
+  const locked = notWritable([foxwrightDir(), appDir(), ...(fs.existsSync(manifestFile()) ? [] : [nativeManifestDir()])])
+    && notWritable([foxwrightDir(), appDir(), nativeManifestDir()]);
+  if (locked) {
+    report.push('Foxwright folders: not writable for this user');
+    bad(locked.text, locked.fix);
+    return finish();
+  }
+
   // 1. Set up at all?
   let manifest = null;
   let manifestError = null;
@@ -1312,16 +1464,22 @@ export async function doctor({ share = false } = {}) {
   }
   // Claude Desktop starts the MCP server with the Node.js path setup wrote into its settings; an
   // upgrade (nvm and the like) removes that path, and Claude Desktop then has no Foxwright tools.
-  const desktop = readDesktopConfig(claudeDesktopConfigPath()).cfg?.mcpServers?.foxwright;
-  if (desktop && typeof desktop.command === 'string' && path.isAbsolute(desktop.command)) {
-    const there = fs.existsSync(desktop.command);
-    report.push(`Claude Desktop entry's Node.js: ${there ? 'found' : 'missing'}`);
-    if (there)
-      ok(`Claude Desktop starts Foxwright with ${desktop.command}`);
+  const desktop = claudeDesktopConfigPaths().map(file => ({ file, entry: readDesktopConfig(file).cfg?.mcpServers?.foxwright }));
+  const starts = [...new Set(desktop.map(d => d.entry?.command).filter(cmd => typeof cmd === 'string' && path.isAbsolute(cmd)))];
+  if (starts.length)
+    report.push(`Claude Desktop entry's Node.js: ${starts.every(cmd => fs.existsSync(cmd)) ? 'found' : 'missing'}`);
+  for (const cmd of starts) {
+    if (fs.existsSync(cmd))
+      ok(`Claude Desktop starts Foxwright with ${cmd}`);
     else
-      bad(`Claude Desktop's Foxwright entry starts ${desktop.command}, which is gone (an upgrade or a version-manager cleanup removes old Node versions), so Claude Desktop can't start Foxwright`,
+      bad(`Claude Desktop's Foxwright entry starts ${cmd}, which is gone (an upgrade or a version-manager cleanup removes old Node versions), so Claude Desktop can't start Foxwright`,
         `Point Claude Desktop at the Node.js you have now: ${SETUP_LATEST} --claude-desktop . Then quit Claude Desktop completely and open it again.`);
   }
+  // Windows only (claudeDesktopConfigPaths()): the entry is in the usual file, but the app has a copy of its own.
+  const hidden = desktop[0].entry ? desktop.find(d => !d.entry) : null;
+  if (hidden)
+    warn(`Foxwright is in Claude Desktop's settings file ${desktop[0].file}, but not in ${hidden.file}, which a Claude Desktop installed as a Windows package reads instead`,
+      `If Claude Desktop doesn't show Foxwright's tools, run: ${SETUP_LATEST} --claude-desktop . Then quit Claude Desktop completely and open it again.`);
   if (isWin) {
     try {
       execFileSync('reg', ['query', REG_KEY], { stdio: 'ignore' });
@@ -1396,8 +1554,11 @@ export async function doctor({ share = false } = {}) {
       pre08++;
   }
   const withExt = connected.filter(s => s.extension);
+  // Registered and silent: a helper that hangs, or an entry a killed helper left whose pid another
+  // program has now (after a restart, say). Only the first is worth a word.
+  const hung = connected.length ? [] : live.filter(e => (isWin ? ff.running !== false : runsHelperScript(e.pid, foxwrightDir(), HOST_NAME)));
   if (share) {
-    report.push(`Firefox connection: ${withExt.length ? 'connected' : connected.length ? 'waiting for the extension' : pre08 ? 'Firefox runs a helper from before 0.8' : live.length ? 'helper did not answer' : 'no running helper found'}`);
+    report.push(`Firefox connection: ${withExt.length ? 'connected' : connected.length ? 'waiting for the extension' : pre08 ? 'Firefox runs a helper from before 0.8' : hung.length ? 'helper did not answer' : 'no running helper found'}`);
     if (withExt.some(s => s.oldClientAt))
       report.push('An AI client with an MCP server from before 0.8 was refused: yes');
     if (!withExt.length)
@@ -1422,8 +1583,8 @@ export async function doctor({ share = false } = {}) {
       `Run ${SETUP_LATEST} : it installs the current helper and restarts the one Firefox is running. Then restart your AI client.`);
   } else if (connected.length) {
     bad(`A helper is running (pid ${connected.map(s => s.pid).join(', ')}) but the extension hasn't said hello to it`, 'Restart Firefox, or toggle the Foxwright extension off and on in about:addons.');
-  } else if (live.length) {
-    bad(`A helper is registered (pid ${live.map(e => e.pid).join(', ')}) but doesn't answer`, `Restart Firefox. If it keeps happening, look at the end of the helper log: ${logPath()}`);
+  } else if (hung.length) {
+    bad(`A helper is registered (pid ${hung.map(e => e.pid).join(', ')}) but doesn't answer`, `Restart Firefox. If it keeps happening, look at the end of the helper log: ${logPath()}`);
   } else {
     // No helper at all: why?
     const prof = extensionInProfiles();
@@ -1443,6 +1604,8 @@ export async function doctor({ share = false } = {}) {
       bad(`${ff.running ? 'Firefox is running, but the' : 'The'} Foxwright extension isn't connected (not installed, disabled, or it can't start the helper)`,
         `If the extension isn't installed: ${STORE_URL} . If it is, enable it in about:addons, then restart Firefox.`);
     }
+    if (isWSL && !ff.running)
+      warn('This is WSL (Linux inside Windows): Firefox on Windows can\'t use a helper installed here', WSL_FIX);
     // Not running (or not recognisable) as a Snap/Flatpak, but that is the only Firefox installed.
     const boxed = ff.sandbox ? null : sandboxedFirefoxOnly();
     if (boxed)
@@ -1473,6 +1636,7 @@ export async function doctor({ share = false } = {}) {
 // ---------- uninstall ----------
 
 export async function uninstall() {
+  requireOwnFolders('npx foxwright-firefox uninstall', [foxwrightDir(), ...(fs.existsSync(manifestFile()) ? [nativeManifestDir()] : [])]);
   if (fs.existsSync(foxwrightDir()) && !takeSetupLock()) {
     console.error(`A Foxwright setup is running right now (${path.join(foxwrightDir(), 'setup.lock')}). Wait for it to finish, then run uninstall again.`);
     process.exit(1);
@@ -1516,35 +1680,44 @@ export async function uninstall() {
       console.log(c.ok('Removed Foxwright from Claude Code.'));
     } catch { /* wasn't registered */ }
   }
-  const cfgPath = claudeDesktopConfigPath();
-  try {
-    const cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
-    if (cfg.mcpServers?.foxwright) {
-      delete cfg.mcpServers.foxwright;
-      if (isEmptyDesktopConfig(cfg)) {
-        // Nothing but our entry was in it: setup made this file, so take it (and its backup) away.
-        fs.rmSync(cfgPath, { force: true });
-        // Its backups too (.bak, .bak.2, ...), when they hold nothing but Foxwright either.
-        let names = [];
-        try {
-          names = fs.readdirSync(path.dirname(cfgPath)).filter(n => n === path.basename(cfgPath) + '.bak' || new RegExp(`^${path.basename(cfgPath).replace(/\./g, '\\.')}\\.bak\\.\\d+$`).test(n));
-        } catch { /* folder gone */ }
-        for (const n of names) {
-          let bak = null;
-          try {
-            bak = JSON.parse(fs.readFileSync(path.join(path.dirname(cfgPath), n), 'utf8'));
-          } catch { /* unreadable: keep it */ }
-          if (bak && isEmptyDesktopConfig(bak, ['foxwright']))
-            fs.rmSync(path.join(path.dirname(cfgPath), n), { force: true });
-        }
-        console.log(c.ok(`Removed Foxwright from Claude Desktop (deleted ${cfgPath}, which held nothing else).`));
-      } else {
-        backupOnce(cfgPath);
-        writeUserFile(cfgPath, JSON.stringify(cfg, null, 2) + '\n');
-        console.log(c.ok(`Removed Foxwright from Claude Desktop (${cfgPath}).`));
+  const byHand = (cfgPath, why) => console.log(c.warn(`Couldn't remove Foxwright from Claude Desktop (${why}): it will keep trying to start Foxwright. Delete the "foxwright" entry from ${cfgPath} yourself.`));
+  for (const cfgPath of claudeDesktopConfigPaths()) {
+    try {
+      const { cfg, text, error } = readDesktopConfig(cfgPath);
+      if (error) {
+        if (text === undefined || text.includes('foxwright'))
+          byHand(cfgPath, `the file ${error}`);
+        continue;
       }
+      if (cfg.mcpServers?.foxwright) {
+        delete cfg.mcpServers.foxwright;
+        if (isEmptyDesktopConfig(cfg)) {
+          // Nothing but our entry was in it: setup made this file, so take it (and its backup) away.
+          fs.rmSync(cfgPath, { force: true });
+          // Its backups too (.bak, .bak.2, ...), when they hold nothing but Foxwright either.
+          let names = [];
+          try {
+            names = fs.readdirSync(path.dirname(cfgPath)).filter(n => n === path.basename(cfgPath) + '.bak' || new RegExp(`^${path.basename(cfgPath).replace(/\./g, '\\.')}\\.bak\\.\\d+$`).test(n));
+          } catch { /* folder gone */ }
+          for (const n of names) {
+            let bak = null;
+            try {
+              bak = JSON.parse(fs.readFileSync(path.join(path.dirname(cfgPath), n), 'utf8'));
+            } catch { /* unreadable: keep it */ }
+            if (bak && isEmptyDesktopConfig(bak, ['foxwright']))
+              fs.rmSync(path.join(path.dirname(cfgPath), n), { force: true });
+          }
+          console.log(c.ok(`Removed Foxwright from Claude Desktop (deleted ${cfgPath}, which held nothing else).`));
+        } else {
+          backupOnce(cfgPath);
+          writeUserFile(cfgPath, JSON.stringify(cfg, null, 2) + '\n');
+          console.log(c.ok(`Removed Foxwright from Claude Desktop (${cfgPath}).`));
+        }
+      }
+    } catch (e) {
+      byHand(cfgPath, e.message);
     }
-  } catch { /* no config */ }
+  }
   // The rest of ~/.foxwright: socket, pipe id, logs.
   // Only a folder that is clearly Foxwright's own: FOXWRIGHT_HOME could point anywhere.
   const dir = foxwrightDir();

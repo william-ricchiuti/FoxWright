@@ -24,8 +24,14 @@ to upstream (for easy updates); the shipped build is the modified version, which
 - `injected/roleUtils.ts`, `computeAriaRole`: a `contenteditable` root element with no
   explicit role is reported as `textbox` (matching Firefox's and Chrome's accessibility
   trees), so rich-text editors like ProseMirror/Lexical/Slate get a ref and can be targeted.
-- `injected/ariaSnapshot.ts`: password fields show `(password, N characters)` instead of
-  their value, so saved logins that Firefox autofills are never sent to the agent.
+- `injected/ariaSnapshot.ts`: password and other secret fields (see `src/content/secrets.ts`)
+  show `(password, N characters)` or `(secret value, N characters)` instead of their value, so
+  saved logins that Firefox autofills are never sent to the agent. The content of a text area
+  or rich editor that a page masks is replaced the same way.
+- `injected/roleUtils.ts`, `getTextAlternativeInternal` and `innerAccumulatedElementText`: an
+  element that takes its name from its content, its label or `aria-labelledby` normally takes
+  in the value of a field inside it (`checkbox "I have a code 987654"`). A secret field adds
+  nothing to such a name.
 - `injected/ariaSnapshot.ts` and `injected/roleUtils.ts`: shadow roots are read through
   `openOrClosedShadowRoot` (available to Firefox content scripts), so web components with
   closed shadow roots appear in the outline.

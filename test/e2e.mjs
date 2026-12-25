@@ -114,7 +114,8 @@ async function main() {
     const { ref } = await refFor('Email', 'textbox');
     await call('computer', { action: 'left_click', ref });
     const r = await call('computer', { action: 'type', text: 'ada@example.com' });
-    expect(r.text.includes('ada@example.com') || TRUSTED, r.text);
+    const v = await js('document.getElementById("email").value'); // (with real input the answer doesn't repeat the text)
+    expect(v.includes('ada@example.com'), `${r.text}; the field holds ${v}`);
   });
 
   await test('form_input select by visible text', async () => {

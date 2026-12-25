@@ -50,23 +50,25 @@ function sandbox() {
   const bin = path.join(home, 'bin');
   fs.mkdirSync(bin);
   const env = { ...process.env, HOME: home, USERPROFILE: home, PATH: `${bin}${path.delimiter}/usr/bin${path.delimiter}/bin`, FOXWRIGHT_TEST_PS: '', FOXWRIGHT_BIDI_PORT: '1' };
-  for (const k of ['FOXWRIGHT_HOME', 'FOXWRIGHT_SOCKET', 'FOXWRIGHT_NATIVE_MANIFEST_DIR', 'FOXWRIGHT_BIDI_URL', 'XDG_CONFIG_HOME', 'FNM_DIR', 'VOLTA_HOME', 'MISE_DATA_DIR', 'ASDF_DATA_DIR'])
+  for (const k of ['FOXWRIGHT_HOME', 'FOXWRIGHT_SOCKET', 'FOXWRIGHT_NATIVE_MANIFEST_DIR', 'FOXWRIGHT_BIDI_URL', 'XDG_CONFIG_HOME', 'FNM_DIR', 'VOLTA_HOME', 'MISE_DATA_DIR', 'ASDF_DATA_DIR', 'CLAUDE_CONFIG_DIR', 'WSL_DISTRO_NAME'])
     delete env[k];
-  const run = (args, extra = {}, file = cli) => {
-    const r = spawnSync(process.execPath, [file, ...args], { env: { ...env, ...extra }, encoding: 'utf8', timeout: 60000 });
+  const run = (args, extra = {}, { file = cli, uid } = {}) => {
+    const r = spawnSync(process.execPath, [file, ...args], { uid, gid: uid, env: { ...env, ...extra }, encoding: 'utf8', timeout: 60000 });
     return { code: r.status, out: strip(r.stdout + r.stderr) };
   };
   const nmDir = isMac ? path.join(home, 'Library/Application Support/Mozilla/NativeMessagingHosts') : path.join(home, '.mozilla/native-messaging-hosts');
   const launcher = path.join(home, '.foxwright', 'foxwright-host');
   return { home, bin, env, run, nmDir, launcher };
 }
-/** Run the launcher like Firefox does, with stdin closed so the helper exits at once. */
+/**
+ * Run the launcher like Firefox does, with a stdin that closes after half a second: the helper then
+ * exits. (Closed from the start, it can exit before its first log line has reached the file.)
+ */
 function runLauncher(sb, extra = {}) {
-  const r = spawnSync(sb.launcher, ['/x/foxwright.json', 'kitsune@william-ricchiuti.com'], { env: { ...sb.env, ...extra }, input: '', encoding: 'utf8', timeout: 30000 });
+  const r = spawnSync('/bin/sh', ['-c', 'sleep 0.5 | "$0" "$@"', sb.launcher, '/x/foxwright.json', 'kitsune@william-ricchiuti.com'], { env: { ...sb.env, ...extra }, encoding: 'utf8', timeout: 30000 });
   return { code: r.status, err: r.stderr || '', log: fs.existsSync(path.join(sb.home, '.foxwright/helper.log')) ? fs.readFileSync(path.join(sb.home, '.foxwright/helper.log'), 'utf8') : '' };
 }
-function writeProfile(home, { ext }) {
-  const rootDir = isMac ? path.join(home, 'Library/Application Support/Firefox') : path.join(home, '.mozilla/firefox');
+function writeProfile(home, { ext, rootDir = isMac ? path.join(home, 'Library/Application Support/Firefox') : path.join(home, '.mozilla/firefox') }) {
   fs.mkdirSync(path.join(rootDir, 'abc.default-release'), { recursive: true });
   fs.writeFileSync(path.join(rootDir, 'profiles.ini'), '[General]\nStartWithLastProfile=1\n\n[Profile0]\nName=default-release\nIsRelative=1\nPath=abc.default-release\nDefault=1\n');
   const addons = [{ id: 'uBlock0@raymondhill.net', active: true }];
@@ -100,6 +102,17 @@ await test('Windows launcher: the helper and the log are named relative to the l
   // Paths outside the launcher's folder (FOXWRIGHT_HOME elsewhere, tests) are written out as before.
   const other = S.launcherScript([node], 'D:\\fw\\app\\foxwright.mjs', 'D:\\100%\\helper.log', { win: true, dir });
   expect(other.includes('"%FW_NODE%" "D:\\fw\\app\\foxwright.mjs" host %*') && other.includes('>>"D:\\100%%\\helper.log" echo '), other);
+});
+
+await test('Windows launcher: a Node.js under a profile folder with other letters is named by its Windows variable', () => {
+  const env = { USERPROFILE: 'C:\\Users\\José', APPDATA: 'C:\\Users\\José\\AppData\\Roaming', LOCALAPPDATA: 'C:\\Users\\José\\AppData\\Local' };
+  const nodes = ['C:\\Program Files\\nodejs\\node.exe', 'c:\\users\\josé\\scoop\\apps\\nodejs\\current\\node.exe', `${env.APPDATA}\\fnm\\aliases\\100%\\node.exe`, `${env.LOCALAPPDATA}\\Volta\\bin\\node.exe`];
+  const dir = `${env.USERPROFILE}\\.foxwright`;
+  const text = S.launcherScript(nodes, `${dir}\\app\\foxwright.mjs`, `${dir}\\helper.log`, { win: true, dir, env });
+  expect(!/[^\x00-\x7f]/.test(text), text);
+  const tried = [...text.matchAll(/if exist "([^"]+)" set "FW_NODE=([^"]+)"/g)].map(m => m[1] === m[2] && m[1]);
+  expect(JSON.stringify(tried) === JSON.stringify([nodes[0], '%USERPROFILE%\\scoop\\apps\\nodejs\\current\\node.exe', '%APPDATA%\\fnm\\aliases\\100%%\\node.exe', '%LOCALAPPDATA%\\Volta\\bin\\node.exe']), text);
+  expect(JSON.stringify(S.launcherNodes(text)) === JSON.stringify(nodes), `doctor reads ${JSON.stringify(S.launcherNodes(text))}`);
 });
 
 await test('parseProcessList finds this user\'s Firefox (macOS ps and Windows tasklist output), sandboxKind spots Snap/Flatpak', () => {
@@ -194,6 +207,39 @@ await test('doctor: Firefox not running; stale registry entries of dead helpers 
   expect(/✗ Firefox is not running/.test(r.out) && /Start Firefox/.test(r.out), r.out);
   expect(!fs.existsSync(path.join(reg, '999999.json')) && !fs.existsSync(path.join(reg, '999999.sock')), 'stale files should be gone');
 });
+
+await test('doctor: an entry left by a killed helper whose pid another program has now is not taken for a helper', async () => {
+  const { spawn } = await import('node:child_process');
+  const reg = path.join(main.home, '.foxwright/browsers');
+  const app = path.join(main.home, '.foxwright/app/foxwright.mjs');
+  const hang = 'setTimeout(() => {}, 60000);';
+  const entry = (pid) => {
+    fs.writeFileSync(path.join(reg, `${pid}.json`), JSON.stringify({ pid, socket: path.join(reg, `${pid}.sock`), browserId: 'abcdefabcdef', name: 'Work', version: '0.9.1', started: 1 }));
+    fs.writeFileSync(path.join(reg, `${pid}.sock`), '');
+  };
+  const other = spawn(process.execPath, ['-e', hang], { stdio: 'ignore' });
+  let helper;
+  const real = fs.readFileSync(app);
+  try {
+    entry(other.pid);
+    let r = main.run(['doctor']);
+    expect(/✗ Firefox is not running/.test(r.out) && !/A helper is registered/.test(r.out), r.out);
+    expect(/no running helper found/.test(main.run(['doctor', '--share']).out), 'doctor --share');
+    // A helper that really hangs is still reported.
+    fs.writeFileSync(app, hang);
+    helper = spawn(process.execPath, [app, 'host'], { stdio: 'ignore' });
+    entry(helper.pid);
+    r = main.run(['doctor']);
+    expect(r.out.includes(`A helper is registered (pid ${helper.pid}) but doesn't answer`), r.out);
+  } finally {
+    fs.writeFileSync(app, real);
+    for (const p of [other, helper].filter(Boolean)) {
+      p.kill();
+      for (const f of ['json', 'sock'])
+        fs.rmSync(path.join(reg, `${p.pid}.${f}`), { force: true });
+    }
+  }
+}, { skip: isWin && 'the command line of a process is not read on Windows' });
 
 await test('doctor: Firefox running, extension not installed / disabled / enabled-but-not-connected', () => {
   const ps = { FOXWRIGHT_TEST_PS: firefoxPs() };
@@ -367,6 +413,201 @@ await test('Claude Desktop entry with a Node.js that is gone: doctor reports it,
   r = sb.run(['setup']);
   expect(r.code === 0 && fs.readFileSync(cfg, 'utf8') === broken, r.out);
 });
+
+await test('uninstall and setup handle a Claude Desktop config with a byte-order mark; one they can\'t read is named, with what to delete', () => {
+  const sb = sandbox();
+  const cfgDir = isMac ? path.join(sb.home, 'Library/Application Support/Claude') : path.join(sb.home, '.config/Claude');
+  const cfg = path.join(cfgDir, 'claude_desktop_config.json');
+  const read = () => JSON.parse(fs.readFileSync(cfg, 'utf8').replace(/^\uFEFF/, '')).mcpServers;
+  fs.mkdirSync(cfgDir, { recursive: true });
+  fs.writeFileSync(cfg, JSON.stringify({ mcpServers: { other: { command: 'x' } } }));
+  expect(sb.run(['setup', '--claude-desktop']).code === 0, 'setup');
+  const withEntry = fs.readFileSync(cfg, 'utf8');
+  // Windows Notepad and PowerShell save a mark at the start.
+  fs.writeFileSync(cfg, '\uFEFF' + withEntry);
+  let r = sb.run(['uninstall']);
+  expect(r.code === 0 && read().other && !read().foxwright && /Removed Foxwright from Claude Desktop/.test(r.out), r.out + fs.readFileSync(cfg, 'utf8'));
+  // Comments: not something to rewrite, but the entry would stay behind, so say it.
+  const commented = withEntry.replace('{\n', '{\n  // my servers\n');
+  fs.writeFileSync(cfg, commented);
+  expect(sb.run(['setup']).code === 0, 'setup again');
+  r = sb.run(['uninstall']);
+  expect(fs.readFileSync(cfg, 'utf8') === commented, 'the file was rewritten');
+  expect(/Couldn't remove Foxwright from Claude Desktop/.test(r.out) && r.out.includes(`Delete the "foxwright" entry from ${cfg} yourself`), r.out);
+  // Unreadable, but Foxwright isn't in it: nothing to say.
+  fs.writeFileSync(cfg, '{ "mcpServers": { "other": {}, } }');
+  r = sb.run(['uninstall']);
+  expect(r.code === 0 && !/Claude Desktop \(/.test(r.out), r.out);
+});
+
+await test('setup --claude-desktop / --claude-code keeps the environment settings of an existing entry', () => {
+  const sb = sandbox();
+  const cfgDir = isMac ? path.join(sb.home, 'Library/Application Support/Claude') : path.join(sb.home, '.config/Claude');
+  const cfg = path.join(cfgDir, 'claude_desktop_config.json');
+  const env = { FOXWRIGHT_TRUSTED: '0', FOXWRIGHT_GIF_DIR: '/my gifs' };
+  fs.mkdirSync(cfgDir, { recursive: true });
+  fs.writeFileSync(cfg, JSON.stringify({ mcpServers: { foxwright: { command: '/gone/node', args: ['old'], env } } }));
+  let r = sb.run(['setup', '--claude-desktop']);
+  const e = JSON.parse(fs.readFileSync(cfg, 'utf8')).mcpServers.foxwright;
+  expect(JSON.stringify(e.env) === JSON.stringify(env) && e.command !== '/gone/node' && e.args[1] === 'mcp', JSON.stringify(e));
+  // Claude Code: setup removes the entry and adds it again, so it has to hand the settings over.
+  const log = path.join(sb.home, 'claude.log');
+  fs.writeFileSync(path.join(sb.bin, 'claude'), `#!/bin/sh\nfor a in "$@"; do printf '%s|' "$a"; done >> '${log}'\necho >> '${log}'\n`, { mode: 0o755 });
+  fs.writeFileSync(path.join(sb.home, '.claude.json'), JSON.stringify({ mcpServers: { foxwright: { type: 'stdio', command: '/gone/node', args: ['old'], env } } }));
+  r = sb.run(['setup', '--claude-code']);
+  const add = fs.readFileSync(log, 'utf8').split('\n').find(l => l.startsWith('mcp|add|'));
+  expect(add?.startsWith('mcp|add|--scope|user|foxwright|--env|FOXWRIGHT_TRUSTED=0|--env|FOXWRIGHT_GIF_DIR=/my gifs|--|'), `${add}\n${r.out}`);
+  // No entry yet: no options.
+  fs.rmSync(path.join(sb.home, '.claude.json'));
+  fs.rmSync(log);
+  sb.run(['setup', '--claude-code']);
+  expect(/^mcp\|add\|--scope\|user\|foxwright\|--\|/m.test(fs.readFileSync(log, 'utf8')), fs.readFileSync(log, 'utf8'));
+}, { skip: isWin && 'POSIX shell script as fake claude' });
+
+// ---------- Windows folders, tried here with the platform name changed ----------
+/** A sandbox whose runs believe they are on Windows: its folders, and a `reg` that knows every key. */
+function windowsSandbox() {
+  const sb = sandbox();
+  const local = path.join(sb.home, 'AppData/Local'), roaming = path.join(sb.home, 'AppData/Roaming');
+  fs.mkdirSync(local, { recursive: true });
+  fs.mkdirSync(roaming, { recursive: true });
+  fs.writeFileSync(path.join(sb.bin, 'reg'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+  const preload = path.join(sb.home, 'win32.mjs');
+  fs.writeFileSync(preload, "Object.defineProperty(process, 'platform', { value: 'win32' });\n");
+  const env = { APPDATA: roaming, LOCALAPPDATA: local, NODE_OPTIONS: `--import=${preload}` };
+  return { ...sb, local, roaming, run: (args, extra = {}) => sb.run(args, { ...env, ...extra }) };
+}
+const noFakeWindows = isWin && 'uses POSIX paths and scripts';
+
+await test('Windows: a packaged Claude Desktop\'s own copy of the settings file is set up, checked and cleaned as well', () => {
+  const sb = windowsSandbox();
+  const usual = path.join(sb.roaming, 'Claude/claude_desktop_config.json');
+  const own = path.join(sb.local, 'Packages/Claude_pzs8sxrjxfjjc/LocalCache/Roaming/Claude/claude_desktop_config.json');
+  const read = (f) => JSON.parse(fs.readFileSync(f, 'utf8'));
+  // The package is there but has no copy: Windows then hands the app the usual file. A copy made by
+  // setup would hide the servers in that one.
+  fs.mkdirSync(path.dirname(own), { recursive: true });
+  fs.mkdirSync(path.dirname(usual), { recursive: true });
+  fs.writeFileSync(usual, JSON.stringify({ mcpServers: { other: { command: 'x' } } }));
+  let r = sb.run(['setup', '--claude-desktop']);
+  expect(r.code === 0 && read(usual).mcpServers.foxwright && read(usual).mcpServers.other && !fs.existsSync(own), r.out);
+  expect(!/reads instead/.test(sb.run(['doctor']).out), 'nothing to warn about yet');
+  // The app wrote its own copy: that is the one it reads.
+  fs.writeFileSync(own, JSON.stringify({ mcpServers: { mine: { command: 'y' } }, preferences: { a: 1 } }));
+  r = sb.run(['doctor']);
+  expect(r.out.includes(`not in ${own}`) && /npx foxwright-firefox@latest setup --claude-desktop/.test(r.out), r.out);
+  r = sb.run(['setup', '--claude-desktop']);
+  expect(read(own).mcpServers.foxwright && read(own).mcpServers.mine && read(own).preferences.a === 1 && r.out.includes(own), r.out);
+  r = sb.run(['doctor']);
+  expect(!/reads instead/.test(r.out) && (r.out.match(/Claude Desktop starts Foxwright with/g) || []).length === 1, r.out);
+  r = sb.run(['uninstall']);
+  expect(!read(own).mcpServers.foxwright && read(own).mcpServers.mine && !read(usual).mcpServers.foxwright && read(usual).mcpServers.other, r.out);
+}, { skip: noFakeWindows });
+
+await test('Windows: doctor finds the extension in a Firefox from the Microsoft Store', () => {
+  const sb = windowsSandbox();
+  expect(sb.run(['setup']).code === 0, 'setup');
+  writeProfile(sb.home, { ext: null, rootDir: path.join(sb.roaming, 'Mozilla/Firefox') }); // an older, ordinary Firefox
+  writeProfile(sb.home, { ext: 'enabled', rootDir: path.join(sb.local, 'Packages/Mozilla.Firefox_n80bbvh6b1yt2/LocalCache/Roaming/Mozilla/Firefox') });
+  const r = sb.run(['doctor'], { FOXWRIGHT_TEST_PS: '"firefox.exe","5120","Console","1","300,000 K"' });
+  expect(/extension is enabled \(Firefox profile "default-release"\)/.test(r.out), r.out);
+}, { skip: noFakeWindows });
+
+await test('Windows: the entry of an install under an old name goes, although its path has backslashes', () => {
+  const sb = windowsSandbox();
+  const cfg = path.join(sb.roaming, 'Claude/claude_desktop_config.json');
+  fs.mkdirSync(path.dirname(cfg), { recursive: true });
+  fs.writeFileSync(cfg, JSON.stringify({ mcpServers: { zenko: { command: 'node.exe', args: ['C:\\Users\\a\\.zenko\\app\\zenko.mjs', 'mcp'] } } }));
+  const r = sb.run(['setup']);
+  const servers = JSON.parse(fs.readFileSync(cfg, 'utf8')).mcpServers;
+  expect(!servers.zenko && servers.foxwright, r.out);
+}, { skip: noFakeWindows });
+
+await test('WSL: setup and doctor say that Firefox on Windows can\'t use this helper', () => {
+  const sb = sandbox();
+  const wsl = { WSL_DISTRO_NAME: 'Ubuntu' };
+  expect(/This is WSL.*run setup in a Windows terminal/.test(sb.run(['setup'], wsl).out), 'setup');
+  let r = sb.run(['doctor'], wsl);
+  expect(/This is WSL/.test(r.out) && /\d\. If your Firefox is the Windows one/.test(r.out), r.out);
+  r = sb.run(['doctor'], { ...wsl, FOXWRIGHT_TEST_PS: firefoxPs() });
+  expect(!/This is WSL/.test(r.out), `Firefox runs inside WSL:\n${r.out}`);
+  expect(!/WSL/.test(sb.run(['setup']).out + sb.run(['doctor']).out), 'not WSL');
+}, { skip: !isLinux && 'Linux only' });
+
+// ---------- sudo, and folders this user can't write to ----------
+const isRoot = process.getuid?.() === 0;
+const NOBODY = 65534;
+const chownAll = (dir, uid) => {
+  fs.lchownSync(dir, uid, uid);
+  if (fs.lstatSync(dir).isDirectory())
+    for (const n of fs.readdirSync(dir))
+      chownAll(path.join(dir, n), uid);
+};
+
+await test('sudo in someone else\'s home folder is refused; root in its own (a container, CI) is not', () => {
+  const sb = sandbox();
+  const mine = fs.statSync(sb.home).uid;
+  expect(S.wrongUser({ uid: 0, env: { SUDO_USER: 'ann' }, home: sb.home }) === (mine !== 0), 'root by sudo');
+  expect(!S.wrongUser({ uid: 0, env: {}, home: sb.home }), 'root without sudo');
+  expect(!S.wrongUser({ uid: 1000, env: { SUDO_USER: 'ann' }, home: sb.home }), 'an ordinary user');
+  if (!isRoot)
+    return;
+  let r = sb.run(['setup'], { SUDO_USER: 'ann' });
+  expect(r.code === 0, `root in its own home folder: ${r.out}`);
+  const ann = sandbox();
+  chownAll(ann.home, NOBODY);
+  for (const cmd of ['setup', 'uninstall']) {
+    r = ann.run([cmd], { SUDO_USER: 'ann' });
+    expect(r.code === 1 && /Run this without sudo/.test(r.out) && !fs.existsSync(path.join(ann.home, '.foxwright')) && !fs.existsSync(ann.nmDir), r.out);
+  }
+}, { skip: isWin && 'no sudo' });
+
+await test('after a setup with sudo: setup, uninstall and doctor say whose the folder is and how to take it back', () => {
+  const sb = sandbox();
+  expect(sb.run(['setup']).code === 0, 'setup as root'); // from before setup refused sudo
+  fs.lchownSync(sb.home, NOBODY, NOBODY);
+  const chown = `sudo chown -R "$(id -un)" ${path.join(sb.home, '.foxwright')} ${isMac ? '' : path.join(sb.home, '.mozilla')}`;
+  for (const cmd of ['setup', 'uninstall', 'doctor']) {
+    const r = sb.run([cmd], {}, { uid: NOBODY });
+    expect(r.code === 1 && /belongs to another user/.test(r.out) && r.out.includes(chown), `${cmd}:\n${r.out}`);
+    expect(!/\n\s+at /.test(r.out) && !/Re-run setup/.test(r.out), `${cmd}:\n${r.out}`);
+  }
+  const share = sb.run(['doctor', '--share'], {}, { uid: NOBODY });
+  expect(/not writable for this user/.test(share.out) && !share.out.includes(sb.home), share.out);
+  // The advice works.
+  for (const d of ['.foxwright', isMac ? 'Library' : '.mozilla'])
+    chownAll(path.join(sb.home, d), NOBODY);
+  const r = sb.run(['setup'], {}, { uid: NOBODY });
+  expect(r.code === 0 && /Installed helper/.test(r.out), r.out);
+}, { skip: !isRoot && 'needs root to make folders of another user' });
+
+await test('a folder setup can\'t write to stops it before it changes anything, without a stack trace', () => {
+  const sb = sandbox();
+  const uid = isRoot ? NOBODY : undefined;
+  if (isRoot)
+    chownAll(sb.home, NOBODY);
+  fs.mkdirSync(sb.nmDir, { recursive: true });
+  if (isRoot)
+    chownAll(sb.home, NOBODY);
+  fs.chmodSync(sb.nmDir, 0o500);
+  let r = sb.run(['setup'], {}, { uid });
+  expect(r.code === 1 && r.out.includes(`can't write to ${sb.nmDir}`) && !/\n\s+at /.test(r.out), r.out);
+  expect(!fs.existsSync(path.join(sb.home, '.foxwright')), 'setup had begun');
+  fs.chmodSync(sb.nmDir, 0o700);
+  expect(sb.run(['setup'], {}, { uid }).code === 0, 'setup');
+  // A registration that works in a folder kept by something else is no problem for doctor.
+  fs.chmodSync(sb.nmDir, 0o500);
+  r = sb.run(['doctor'], {}, { uid });
+  fs.chmodSync(sb.nmDir, 0o700);
+  expect(!/can't write/.test(r.out) && /Registered with Firefox/.test(r.out), r.out);
+  // Something the first look doesn't cover: still a sentence that names the file.
+  const app = path.join(sb.home, '.foxwright/app/foxwright.mjs');
+  fs.chmodSync(app, 0o000);
+  fs.rmSync(path.join(sb.home, '.foxwright/app/VERSION'));
+  fs.chmodSync(sb.launcher, 0o000);
+  r = sb.run(['doctor'], {}, { uid });
+  expect(r.code === 1 && r.out.includes(`no permission for ${sb.launcher}`) && !/\n\s+at /.test(r.out), r.out);
+}, { skip: isWin && 'POSIX permissions' });
 
 await test('--help and unknown options change nothing', () => {
   const sb = sandbox();

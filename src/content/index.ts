@@ -1,13 +1,14 @@
 // Foxwright content script: injected on demand into tabs the agent controls.
 import { takeSnapshot, findElements, setRefPrefix, getRefPrefix, resolveRef } from './snapshot';
-import { clickConsequence, keysConsequence, typeConsequence, optionConsequence, sameConsequence } from './consequence';
+import { clickConsequence, keysConsequence, typeConsequence, optionConsequence, sameConsequence, pressedBy, pressedByKey, isOnlyOne, type Consequence } from './consequence';
 import * as input from './input';
 import { pageText } from './text';
 import { waitCheck, uiAfter } from './wait';
 import { showActivity, hideActivity, dodgePill } from './overlay';
-import { watchSecrets, isSecretInput } from './secrets';
+import { watchSecrets, isSecretInput, heldLength } from './secrets';
 
 watchSecrets();
+(globalThis as any).__foxwrightDescribe = input.describe; // see armClickProbe in tools.js
 import { AGENT_WINDOW_MS, type Hooks } from './hooks';
 
 declare const browser: any;
@@ -111,7 +112,7 @@ function secretRects() {
   const out: { x: number, y: number, w: number, h: number }[] = [];
   const walk = (root: Document | ShadowRoot) => {
     for (const el of Array.from(root.querySelectorAll('*'))) {
-      if (el instanceof HTMLInputElement && el.value && isSecretInput(el)) {
+      if (isSecretInput(el) && heldLength(el)) {
         const r = el.getBoundingClientRect();
         if (r.width > 0 && r.height > 0)
           out.push({ x: r.left, y: r.top, w: r.width, h: r.height });
@@ -139,6 +140,29 @@ function isControl(el: Element | null): boolean {
   return !!el.matches?.('input, select, textarea, [role=slider], [role=spinbutton], [role=radio], [role=radiogroup], [role=listbox], [role=combobox], [role=textbox], [role=option], [role=menuitemradio]');
 }
 
+// The element the person was last asked about, and whether it was the only one of its name then.
+let asked: { id: number; target: Element | null; alone: boolean } | null = null;
+
+/**
+ * A consequence with an id for its element. It keeps the id of `approved` only if the person's answer
+ * was about this very element: another row's "Delete" may have moved under the same point meanwhile.
+ * A button the page drew anew counts as the same one if there was and is only one of that name.
+ */
+function judged(c: Consequence | null, target: Element | null, approved: any): Consequence | null {
+  if (!c)
+    return null;
+  if (asked && approved?.id === asked.id && sameConsequence(c, approved) && (asked.target === target || asked.alone && isOnlyOne(target, c)))
+    return { ...c, id: asked.id };
+  asked = { id: Math.random(), target, alone: isOnlyOne(target, c) };
+  return { ...c, id: asked.id };
+}
+
+/** Stop and ask about `c`, unless the person has allowed it. */
+function askAbout(c: Consequence | null, target: Element | null, approved: any): any {
+  const j = judged(c, target, approved);
+  return j && j.id !== approved?.id ? { needsConfirm: j } : null;
+}
+
 /** With args.guard set: a consequential target that the person hasn't approved stops the command. */
 function guardClick(a: any): any {
   if (!a.guard)
@@ -151,8 +175,9 @@ function guardClick(a: any): any {
     if (isFrameEl(el))
       return null; // forwarded into the frame, which checks its own element
   }
-  const c = clickConsequence(el, hereOrigin());
-  return c && !sameConsequence(c, a.approved) ? { needsConfirm: c } : null;
+  if (el && input.isOff(el))
+    return null; // nothing to ask about: the click itself says that it's disabled
+  return askAbout(clickConsequence(el, hereOrigin()), pressedBy(el), a.approved);
 }
 
 function guardFocused(a: any, kind: 'key' | 'type'): any {
@@ -163,7 +188,7 @@ function guardFocused(a: any, kind: 'key' | 'type'): any {
     return null;
   const text = kind === 'type' && input.typedAsOnePiece(el, String(a.text ?? '')) ? '' : a.text; // presses no Enter
   const c = kind === 'key' ? keysConsequence(a.text, a.repeat, el, hereOrigin()) : typeConsequence(text, el, hereOrigin());
-  return c && !sameConsequence(c, a.approved) ? { needsConfirm: c } : null;
+  return askAbout(c, pressedByKey(el, hereOrigin()), a.approved);
 }
 
 /** form_input on a toggle that isn't a native checkbox (a switch, a menu item) presses it like a click does. */
@@ -189,7 +214,7 @@ function guardForm(a: any): any {
     return null;
   else if (['checkbox', 'switch', 'radio', 'menuitemcheckbox'].includes(el.getAttribute('role') || ''))
     c = clickConsequence(el, hereOrigin());
-  return c && !sameConsequence(c, a.approved) ? { needsConfirm: c } : null;
+  return askAbout(c, el, a.approved);
 }
 
 const handlers: Record<string, (args: any) => any> = {
@@ -202,13 +227,16 @@ const handlers: Record<string, (args: any) => any> = {
   hover: (a) => input.hover(a),
   type: (a) => input.typeText(a, () => guardFocused(a, 'type')),
   // On a read-only site, reading keys may not reach a form control that focus moves to part-way.
-  key: (a) => guardFocused(a, 'key') || input.pressKeys(a, a.readOnlyKeys ? () => isControl(input.deepActiveElement()) : undefined),
+  key: (a) => input.checkKeys(a.text) && guardFocused(a, 'key') || input.pressKeys(a, a.readOnlyKeys ? () => isControl(input.deepActiveElement()) : undefined),
   scroll: (a) => input.scroll(a),
   scrollTo: (a) => input.scrollTo(a),
   drag: (a) => input.drag(a),
   formInput: (a) => guardForm(a) || input.formInput(a, a.guard ? (opt: Element) => {
     const c = clickConsequence(opt, hereOrigin());
-    return c && !sameConsequence(c, a.approved) ? { needsConfirm: c } : null;
+    // Asked by the value alone, before the list was open: the option of that name is what was meant.
+    if (asked?.target === resolveRef(a.ref) && a.approved?.id === asked.id && sameConsequence(c, a.approved))
+      return null;
+    return askAbout(c, opt, a.approved);
   } : undefined),
   upload: (a) => input.uploadFiles(a),
   refPoint: (a) => {
@@ -232,16 +260,16 @@ const handlers: Record<string, (args: any) => any> = {
       }
     } catch { /* only a hint */ }
     if (a.guard)
-      r.conseq = clickConsequence(resolveRef(a.ref), hereOrigin());
+      r.conseq = judged(clickConsequence(resolveRef(a.ref), hereOrigin()), pressedBy(resolveRef(a.ref)), a.approved);
     return r;
   },
   locate: (a) => {
     const r = input.locate(a);
     if (a.guard && !r.forward) {
-      r.conseq = clickConsequence(input.elementAt(a.x, a.y), hereOrigin());
+      const el = input.elementAt(a.x, a.y), c = clickConsequence(el, hereOrigin());
       // A drag that ends on the same button is a click to Firefox; one that ends elsewhere isn't.
-      if (a.drag && !sameConsequence(r.conseq, clickConsequence(input.elementAt(a.x + a.drag.dx, a.y + a.drag.dy), hereOrigin())))
-        r.conseq = null;
+      const elsewhere = a.drag && !sameConsequence(c, clickConsequence(input.elementAt(a.x + a.drag.dx, a.y + a.drag.dy), hereOrigin()));
+      r.conseq = elsewhere ? null : judged(c, pressedBy(el), a.approved);
     }
     return r;
   },
@@ -252,7 +280,7 @@ const handlers: Record<string, (args: any) => any> = {
     const el = input.deepActiveElement();
     r.control = isControl(el);
     if (a.guard)
-      r.conseq = a.guard.action === 'type' ? typeConsequence(a.guard.text, el, hereOrigin()) : keysConsequence(a.guard.text, a.guard.repeat, el, hereOrigin());
+      r.conseq = judged(a.guard.action === 'type' ? typeConsequence(a.guard.text, el, hereOrigin()) : keysConsequence(a.guard.text, a.guard.repeat, el, hereOrigin()), pressedByKey(el, hereOrigin()), a.approved);
     return r;
   },
   waitCheck: (a) => waitCheck(a),
@@ -310,9 +338,12 @@ if (!g.__foxwrightContent) {
     if (agentWork)
       hooks().agentUntil = Date.now() + AGENT_WINDOW_MS;
     const seen = stops;
+    const waited = () => (typeof msg.sentAt === 'number' ? Date.now() - msg.sentAt : 0);
     const run = async () => {
       if (stops !== seen) // Stop came while this command waited for the one before it
         return { ok: false, error: 'Stopped: the user paused Foxwright.' };
+      if (waited() > msg.timeoutMs) // the background has said that this command didn't get an answer
+        return { ok: false, error: 'The page was busy for too long, so Foxwright did not do this any more.' };
       input.setCancelled(false);
       try {
         return { ok: true, result: await h(msg.args || {}) };
@@ -325,7 +356,13 @@ if (!g.__foxwrightContent) {
     };
     // A cancelled command that is still winding down ends first: clearing its mark now would let it
     // carry on typing beside this one.
-    const p = running && input.isCancelled() ? Promise.race([running, new Promise(r => setTimeout(r, 3000))]).then(run) : run();
+    const before: Promise<unknown>[] = [];
+    if (running && input.isCancelled())
+      before.push(Promise.race([running, new Promise(r => setTimeout(r, 3000))]));
+    // The page's own script held this command up: a Stop may be next in line behind it, so let that in first.
+    if (waited() > 100)
+      before.push(input.tick().catch(() => {}));
+    const p = before.length ? Promise.all(before).then(run) : run();
     const mine: Promise<unknown> = Promise.all([running, p]).then(() => {
       if (running === mine)
         running = null;

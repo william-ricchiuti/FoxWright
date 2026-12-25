@@ -2,7 +2,7 @@
 // agents (and skills written for Chrome) work unchanged.
 /* global browser */
 import { state, publicStatus, cleanSummary, PAUSED_MSG, assertLive } from './state.js';
-import { groupTabs, ensureGroup, createAgentTab, requireTab, ensurePermission, ensureOriginPermission, ensureFramePermission, isFrameAllowed, frameOriginOf, isAllowed, originOf, ensureContent, sendContent, frameForRef, frameIdFromPrefix, frameOrigin, showActivity, checkAccessible, noteContainer, addToGroup, injectPageHooks, ensureFrameLevel, isReadingKeys, hostAccessRevoked, hostAccessError, levelOf } from './tabs.js';
+import { groupTabs, ensureGroup, createAgentTab, requireTab, ensurePermission, ensureOriginPermission, ensureFramePermission, isFrameAllowed, frameOriginOf, isAllowed, originOf, ensureContent, sendContent, frameForRef, frameIdFromPrefix, frameOrigin, showActivity, checkAccessible, noteContainer, containerOfTab, addToGroup, injectPageHooks, ensureFrameLevel, isReadingKeys, hostAccessRevoked, hostAccessError, levelOf, shownPage } from './tabs.js';
 import { askUser, cancelPairPrompts } from './prompt.js';
 import { netLog, docTypes } from './netlog.js';
 import { extractPdfText, PdfError } from './pdftext.js';
@@ -360,33 +360,35 @@ async function readCapped(r, maxBytes) {
  * On a site approved for reading only, loading a page or downloading a document again sends a new
  * request with the person's cookies, and on some sites that alone changes things (a sign-out link,
  * an unsubscribe or a one-click confirm link). So it asks first, once each time (D9). Shown: the
- * site and the path, never the query (it can carry tokens).
+ * site and the path, never the query (it can carry tokens). For history, `known` says that `url` is
+ * where it leads; without it, `url` is only the page being left.
  */
-async function confirmReadOnlyRequest(tab, url, what) {
+async function confirmReadOnlyRequest(tab, url, what, known = !['back', 'forward'].includes(what)) {
   const o = originOf(url);
   if (!o || levelOf(o, tab.id) !== 'read')
     return;
   let place = '';
-  try {
+  if (known) {
     const u = new URL(url);
-    place = (u.pathname.length > 80 ? u.pathname.slice(0, 79) + '…' : u.pathname) + (u.search ? ' (with a query)' : '');
-  } catch { /* history: no address yet */ }
+    place = (u.pathname.length > 60 ? u.pathname.slice(0, 59) + '…' : u.pathname) + (u.search ? ' (with a query)' : ''); // the window shows 80 characters
+  }
+  const where = known ? `opening ${o}${place}` : `going ${what} from ${o}`;
   const doing = { open: 'opens this page', reload: 'loads this page again', back: 'goes back in this tab\'s history', forward: 'goes forward in this tab\'s history', document: 'downloads this document again' }[what];
-  const a = await askUser({ type: 'action', navigation: true, origin: o, tabTitle: tab.title, element: { role: what === 'document' ? 'document' : 'page', name: place || what, reason: `${doing} on a site you approved for reading only; on some sites opening a page changes things (signs you out, unsubscribes, confirms a link from an email)` }, tabId: tab.id });
+  const a = await askUser({ type: 'action', navigation: true, origin: o, tabTitle: originOf(tab.url) === o ? tab.title : undefined, element: { role: what === 'document' ? 'document' : 'page', name: place || `not known yet (the ${what === 'back' ? 'previous' : 'next'} page in the tab's history)`, reason: `${doing} on a site approved for reading only; even that can sign you out or unsubscribe you` }, tabId: tab.id }); // the window shows 120 characters of the reason
   if (a === 'once') {
     await requireTab(tab.id);
     assertLive(tab.id);
     return;
   }
   if (a === 'timeout')
-    throw new Error(`Waiting for the user to allow opening ${o}${place} timed out. Ask the user to answer the Foxwright window, then try again.`);
-  throw new Error(`The user did not allow opening ${o}${place}. ${o} is approved for reading only, and opening pages there needs the user's OK each time (it sends a request with their cookies). Read the page that is open, or ask the user to give the site full access in the Foxwright toolbar popup.`);
+    throw new Error(`Waiting for the user to allow ${where} timed out. Ask the user to answer the Foxwright window, then try again.`);
+  throw new Error(`The user did not allow ${where}. ${o} is approved for reading only, and opening pages there needs the user's OK each time (it sends a request with their cookies). Read the page that is open, or ask the user. To give the site full access, they remove it with ✕ in the Foxwright toolbar popup; Foxwright then asks again.`);
 }
 
 const REFETCH_MS = 30000;
 const timedOut = e => e?.name === 'TimeoutError' || e?.name === 'AbortError';
 
-async function refetchTabDocument(tab, maxBytes) {
+async function refetchTabDocument(tab, maxBytes, asked) {
   const u = new URL(tab.url);
   if (u.protocol !== 'https:' && u.protocol !== 'http:')
     throw new Error(`Foxwright can only re-download http(s) documents, not ${u.protocol} ones.`);
@@ -401,7 +403,8 @@ async function refetchTabDocument(tab, maxBytes) {
   const doc = docTypes.get(tab.id);
   if (doc && doc.method && doc.method !== 'GET')
     throw new Error(`The document was the answer to a ${doc.method} request, so Foxwright can't download it again.`);
-  await confirmReadOnlyRequest(tab, tab.url, 'document');
+  if (asked !== tab.url)
+    await confirmReadOnlyRequest(tab, tab.url, 'document');
   // force-cache: the copy Firefox just showed is usually still in its cache, so no new download.
   let r;
   try {
@@ -425,10 +428,10 @@ async function refetchTabDocument(tab, maxBytes) {
   return { bytes: buf, contentType: (r.headers.get('content-type') || '').toLowerCase(), container: tab.cookieStoreId && tab.cookieStoreId !== 'firefox-default' && !tab.incognito };
 }
 
-async function pdfText(tab) {
+async function pdfText(tab, asked) {
   let got;
   try {
-    got = await refetchTabDocument(tab, 60 * 1048576);
+    got = await refetchTabDocument(tab, 60 * 1048576, asked);
   } catch (e) {
     throw new Error(`Tab ${tab.id} shows a PDF in Firefox's PDF viewer, which extensions can't read directly, and Foxwright couldn't download the PDF to read it: ${e.message}`);
   }
@@ -458,17 +461,21 @@ async function pdfText(tab) {
 
 const PAGE_TEXT_MAX = 5000000; // characters of page text get_page_text can page through
 
+function queryWords(query) {
+  const all = String(query).toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+  // Short words ("the", "of") are noise next to longer ones, but a query of only short words
+  // ("UK", "EU", "AI") must still match, and most Chinese and Japanese words are two characters.
+  const long = all.filter(w => w.length > 2 || /[\p{sc=Han}\p{sc=Hiragana}\p{sc=Katakana}\p{sc=Hangul}]/u.test(w));
+  return long.length ? long : all;
+}
+
 /** Page through text, or return just the passages matching a query (get_page_text). */
 function pagedText(head, full, args, { preformatted = false, notes = [] } = {}) {
   const max = Math.max(1000, Math.min(100000, Number(args.max_chars) || 20000));
   const noteText = notes.length ? notes.join('\n') + '\n' : '';
   if (args.query) {
     // Return only the passages that mention the query words (cheap way to answer a question about a long page).
-    const all = String(args.query).toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean);
-    // Short words ("the", "of") are noise next to longer ones, but a query of only short words
-    // ("UK", "EU", "AI") must still match.
-    const long = all.filter(w => w.length > 2);
-    const words = long.length ? long : all;
+    const words = queryWords(args.query);
     const paras = full.split(/\n+/).map(p => (preformatted ? p.trimEnd() : p.trim())).filter(p => p.trim());
     const scored = paras.map((p, i) => ({ i, p, s: words.reduce((n, w) => n + (p.toLowerCase().includes(w) ? 1 : 0), 0) })).filter(x => x.s > 0);
     scored.sort((a, b) => b.s - a.s || a.i - b.i);
@@ -708,8 +715,9 @@ async function pageZoom(tabId) {
  * Capture the tab with unapproved frames and secret fields greyed out. `plan(viewport)` says what to
  * capture: { opts, scale, w, h, toImage }, with w x h the size the image must have and toImage the
  * step from CSS px in the viewport to pixels in it. Both kinds are measured before and after the
- * capture; if they moved, or the zoom or window size changed meanwhile, the capture is taken once
- * more, and if that happens again there is no image.
+ * capture, frames once more while it runs (one that jumps away and back can still slip through
+ * between two looks); if they moved, or the zoom or window size changed meanwhile, the capture is
+ * taken once more, and if that happens again there is no image.
  */
 async function maskedCapture(tab, plan, mime, quality) {
   let why = '';
@@ -721,11 +729,11 @@ async function maskedCapture(tab, plan, mime, quality) {
     const zoomed = await pageZoom(tab.id);
     const hide = await unapprovedFrameRects(tab);
     const before = await secretFieldRects(tab, hide.hiddenIds);
-    const raw = await capture(tab, { ...p.opts, scale: p.scale / zoomed });
+    const [raw, hideDuring] = await Promise.all([capture(tab, { ...p.opts, scale: p.scale / zoomed }), hide.hiddenIds.size ? unapprovedFrameRects(tab) : hide]);
     const after = await secretFieldRects(tab, hide.hiddenIds);
     const hideAfter = await unapprovedFrameRects(tab); // late layout, a sticky or sliding ad
     const vp2 = await viewportOf(tab);
-    if (!heldStill(p, hide.rects, hideAfter.rects)) {
+    if (!heldStill(p, hide.rects, hideAfter.rects) || !heldStill(p, hide.rects, hideDuring.rects)) {
       why = 'embedded frames from sites the user hasn\'t approved kept moving, so Foxwright couldn\'t be sure to hide them';
       continue;
     }
@@ -737,7 +745,7 @@ async function maskedCapture(tab, plan, mime, quality) {
       why = 'the page zoom or window size kept changing';
       continue;
     }
-    const dataUrl = await maskImage(raw, p, [...hide.rects, ...hideAfter.rects, ...before, ...after].map(p.toImage), mime, quality);
+    const dataUrl = await maskImage(raw, p, [...hide.rects, ...hideDuring.rects, ...hideAfter.rects, ...before, ...after].map(p.toImage), mime, quality);
     if (dataUrl)
       return { dataUrl, hide, secrets: before.length, plan: p };
     why = 'Firefox returned an image of another shape than the page, so Foxwright couldn\'t tell where things are in it';
@@ -994,6 +1002,10 @@ async function afterAction(tab, before, r) {
     // The URL comes from the page's link: same checks as navigate (http(s) only, approved site).
     try {
       const url = normalizeUrl(r.openUrl);
+      // Without the "cookies" permission Foxwright can only open tabs outside containers, where the
+      // site would see the person's other login.
+      if (containerOfTab(tab.id))
+        throw new Error(`this tab is in a Firefox container, and Foxwright can only open new tabs outside it, with other logins. To follow the link in the container, navigate this tab (${tab.id}) to that address.`);
       assertLive(tab.id);
       const before = levelOf(originOf(url), tab.id);
       await ensureOriginPermission(url, undefined, 'read', tab.id);
@@ -1016,7 +1028,7 @@ async function afterAction(tab, before, r) {
     if (o && !isAllowed(o, tab.id))
       extra.push(`The page navigated to ${o}, a site the user hasn't approved yet; the next tool call on it will ask them.`);
     else
-      extra.push(`The page navigated to ${done.url}${done.title ? ` ("${done.title}")` : ''}.`);
+      extra.push(`The page navigated to ${shownPage(done).url}${shownPage(done).title ? ` ("${shownPage(done).title}")` : ''}.`);
   }
   return extra;
 }
@@ -1249,9 +1261,9 @@ async function pinnedOrigin(tabId, frameId, checked) {
   return checked;
 }
 
-/** Same consequential target (role, name and reason), as the content script's sameConsequence. */
+/** Same consequential target? The page script keeps the id only for the element the person was asked about (judged() there). */
 function sameConseq(a, b) {
-  return !!a && !!b && a.role === b.role && a.name === b.name && a.reason === b.reason;
+  return !!a && !!b && a.id === b.id && a.role === b.role && a.name === b.name && a.reason === b.reason;
 }
 
 // ---------- tools ----------
@@ -1262,11 +1274,13 @@ export const tools = {
     if (!tabs.length)
       return text('The Foxwright tab group is empty. Call tabs_context_mcp with createIfEmpty: true, or tabs_create_mcp, to get a tab.');
     // A tab on a site the user hasn't approved (e.g. a sign-in popup the page opened) shows only
-    // its site: the full address can carry tokens, and the title is whatever the page chose.
+    // its site: the full address can carry tokens, and the title is whatever the page chose. So does
+    // a page of a site in Reader view or view-source, and a window a page opened without an address.
     const lines = tabs.map((t) => {
       noteContainer(t);
       const o = originOf(t.url);
-      const what = o && !isAllowed(o, t.id) ? `${o} (site not approved yet: title and full address hidden)` : `${JSON.stringify(t.title || '')} ${t.url}`;
+      const p = shownPage(t);
+      const what = o && !isAllowed(o, t.id) ? `${o} (site not approved yet: title and full address hidden)` : `${JSON.stringify(p.title)} ${p.url}${!o && p.url !== (t.url || '') ? ' (not a web page Foxwright can use: title and full address hidden)' : ''}`;
       return `- tabId ${t.id}: ${what}${t.active ? ' (active in its window)' : ''}`;
     });
     return text(`Foxwright tab group (${tabs.length} tab${tabs.length > 1 ? 's' : ''}):\n${lines.join('\n')}\n\nOnly tabs in this group can be used. The user can share an existing tab by dragging it into the orange "Foxwright" group.`);
@@ -1308,14 +1322,19 @@ export const tools = {
       const other = args.url === 'back' ? 'forward' : 'back';
       await go(args.url);
       // An extension can't see where history leads before going there. If it leads to a site
-      // the user hasn't approved, step straight back out, ask, and only then go again.
+      // the user hasn't approved, or to another one approved for reading only, step straight back
+      // out, ask, and only then go again.
       const landed = await waitForLoad(tab.id, 30000, navSince);
       const lo = originOf(landed.url);
-      if (lo && !isAllowed(lo, tab.id) && landed.url !== tab.url) {
+      const level = levelOf(lo, tab.id);
+      if (lo && (!level || (level === 'read' && lo !== originOf(tab.url))) && landed.url !== tab.url) {
         const t1 = Date.now();
         await go(other);
         await waitForLoad(tab.id, 30000, t1);
-        await ensureOriginPermission(landed.url, undefined, 'read', tab.id);
+        if (level)
+          await confirmReadOnlyRequest(tab, landed.url, args.url, true);
+        else
+          await ensureOriginPermission(landed.url, undefined, 'read', tab.id);
         navSince = Date.now();
         await go(args.url);
       }
@@ -1345,12 +1364,13 @@ export const tools = {
     // No page load began and the tab still shows the old page: Firefox is most likely asking
     // "Leave page?" (the page set a beforeunload handler), which only the user can answer.
     if (notLeft(done))
-      throw new Error(`${prefix}Tab ${tab.id} did not leave ${tab.url}. The page is probably showing a "Leave page?" confirmation, which only the user can answer. Ask them to choose, then check the tab again.`);
+      throw new Error(`${prefix}Tab ${tab.id} did not leave ${shownPage(tab).url}. The page is probably showing a "Leave page?" confirmation, which only the user can answer. Ask them to choose, then check the tab again.`);
     const all = await groupTabs();
     const ctx = all.length > 1 ? `\nTabs in group: ${all.map(t => t.id).join(', ')}` : '';
     const o = originOf(done.url);
+    const endedUp = site => `${prefix}Tab ${tab.id} ended up on ${site} (redirect or history), which the user hasn't approved yet. The next tool call on this tab will ask them.${ctx}`;
     if (o && !isAllowed(o, tab.id))
-      return text(`${prefix}Tab ${tab.id} ended up on ${o} (redirect or history), which the user hasn't approved yet. The next tool call on this tab will ask them.${ctx}`);
+      return text(endedUp(o));
     // Firefox error pages ("Problem loading page", certificate warnings) keep the requested URL.
     if (o) {
       try {
@@ -1358,11 +1378,16 @@ export const tools = {
       } catch (e) {
         if (/built-in PDF viewer/.test(String(e?.message)))
           return text(`${prefix}Navigated tab ${tab.id} to ${done.url}\nTitle: ${done.title || '(none)'}\nThe tab shows a PDF in Firefox's PDF viewer. Read it with get_page_text (it supports query and offset); the other page tools don't work in the viewer.${ctx}`);
+        // The page may have moved on by itself meanwhile, often to a sign-in page on another site.
+        const at = originOf((await browser.tabs.get(tab.id).catch(() => null))?.url);
+        if (at && !isAllowed(at, tab.id))
+          return text(endedUp(at));
         throw new Error(`${prefix}Navigation to ${done.url} failed: ${String(e.message).replace(/^Tab \d+ is showing/, 'Firefox is showing')}`);
       }
     }
     showActivity(tab.id);
-    return text(`${prefix}Navigated tab ${tab.id} to ${done.url}\nTitle: ${done.title || '(none)'}${done.status !== 'complete' ? '\n(The page is still loading.)' : ''}${ctx}`);
+    const page = shownPage(done);
+    return text(`${prefix}Navigated tab ${tab.id} to ${page.url}\nTitle: ${page.title || '(none)'}${done.status !== 'complete' ? '\n(The page is still loading.)' : ''}${ctx}`);
   },
 
   async read_page(args) {
@@ -1387,7 +1412,7 @@ export const tools = {
       readFrame = res.frameRedirect;
       await ensureFramePermission(tab, readFrame);
       await ensureContent(tab.id, readFrame);
-      res = await sendContent(tab.id, readFrame, 'snapshot', { filter: args.filter, depth: args.depth });
+      res = await sendContent(tab.id, readFrame, 'snapshot', { filter: args.filter, depth: args.depth, visible_only: args.visible_only });
     }
     const yaml = await stitchFrames(tab.id, res, args, 3);
     const vp = res.viewport;
@@ -1403,12 +1428,24 @@ export const tools = {
     const prev = perTab.get(key);
     // Kept per tab for diffs: an enormous outline (a page built to be huge) is not kept.
     const keep = body.length <= OUTLINE_KEEP_MAX;
-    if (keep)
-      perTab.set(key, { url: res.url, docId: res.docId, yaml: body });
-    else
-      perTab.delete(key);
-    if (perTab.size > 12)
-      perTab.delete(perTab.keys().next().value);
+    // `cut` says where the last full outline was cut off for the agent ({ at, of } in lines; null when
+    // it got all of it): a later diff must not call text it never got "unchanged".
+    const keepOutline = (cut) => {
+      if (keep)
+        perTab.set(key, { url: res.url, docId: res.docId, yaml: body, cut });
+      else
+        perTab.delete(key);
+      if (perTab.size > 12)
+        perTab.delete(perTab.keys().next().value);
+    };
+    const fullOutline = (head) => {
+      const out = truncateLines(head + body, max);
+      const lines = s => s.split('\n').length;
+      const of = lines(body);
+      // truncateLines adds one line of its own.
+      keepOutline(out === head + body ? null : { at: Math.max(0, Math.min(of, lines(out) - 1 - (lines(head) - 1))), of });
+      return text(out);
+    };
     if (args.diff) {
       let why = '';
       if (!keep)
@@ -1419,21 +1456,29 @@ export const tools = {
         why = 'the page navigated since the last read_page';
       else {
         const d = outlineDiff(prev.yaml, body);
+        const unseen = prev.cut ? `The last full outline you got was cut off after line ${prev.cut.at} of ${prev.cut.of}; what came after it was never shown to you. Read the page again without diff, with visible_only: true, ref_id or a larger max_chars, to see it.\n` : '';
         if (!d)
           why = 'too much changed for a useful diff';
-        else if (!d.lines.length)
-          return text(`${header}No changes since the previous read_page (${d.total} lines). Refs from it are still valid.`);
-        else {
+        else if (!d.lines.length) {
+          keepOutline(prev.cut);
+          return text(`${header}No changes since the previous read_page (${d.total} lines). Refs from it are still valid.${unseen ? `\n${unseen.trimEnd()}` : ''}`);
+        } else {
           const summary = `Changes since the previous read_page: ${d.added} added, ${d.removed} removed, ${d.changed} changed; the other ${d.total - d.added - d.changed} of ${d.total} lines are unchanged and omitted. "+" added, "-" removed, "~" changed (old version below it), indented lines without a mark are parents for context. Refs from earlier reads stay valid.\n`;
           const diffText = summary + d.lines.join('\n');
-          if (diffText.length < body.length)
-            return text(truncateLines(header + diffText, max));
+          if (diffText.length < body.length) {
+            const whole = header + unseen + diffText;
+            const out = truncateLines(whole, max);
+            if (out !== whole) // the agent didn't get all of it: compare with the same outline next time
+              return text(`${out}\n(These changes were cut off. The next read_page with diff: true lists them again; use a larger max_chars to get them all.)`);
+            keepOutline(prev.cut);
+            return text(out);
+          }
           why = 'the diff would be longer than the outline';
         }
       }
-      return text(truncateLines(`${header}(Full outline: ${why}.)\n${body}`, max));
+      return fullOutline(`${header}(Full outline: ${why}.)\n`);
     }
-    return text(truncateLines(header + body, max));
+    return fullOutline(header);
   },
 
   async find(args) {
@@ -1492,14 +1537,23 @@ export const tools = {
 
   async get_page_text(args) {
     let tab;
+    let asked; // the address the person already allowed to download again in this call
     try {
       tab = await tabForPageTool(args);
-    } catch (e) {
+    } catch (err) {
+      let e = err;
+      // Perhaps a PDF or JSON document on a read-only site: finding out sends a request, so ask first.
+      if (e.unknownDocument) {
+        const t = await requireTab(args.tabId);
+        await confirmReadOnlyRequest(t, t.url, 'document');
+        asked = t.url;
+        e = await ensureContent(t.id, 0, asked).then(() => e, x => x);
+      }
       // Firefox's PDF viewer: the site was approved above (the error comes after the permission
       // check), so download the PDF and extract its text.
       if (/built-in PDF viewer/.test(String(e?.message)) && typeof args.tabId === 'number') {
         const t = await requireTab(args.tabId);
-        const p = await pdfText(t);
+        const p = await pdfText(t, asked);
         return pagedText(`Title: ${t.title || '(untitled)'}\nURL: ${t.url}\nSource: ${p.source}`, p.text, args, { notes: p.notes });
       }
       if (!e.jsonViewer)
@@ -1515,7 +1569,8 @@ export const tools = {
       // private window) it would read the JSON as a different identity. Don't.
       if (t.cookieStoreId && t.cookieStoreId !== 'firefox-default')
         throw new Error(`${viewerNote}\nFoxwright won't re-fetch it: the tab is in a container, and a re-fetch would use the default cookies instead of the container's. Take a screenshot to see what's on screen, or ask the user to open it in a normal tab.`);
-      await confirmReadOnlyRequest(t, t.url, 'document');
+      if (asked !== t.url)
+        await confirmReadOnlyRequest(t, t.url, 'document');
       // Never follow a redirect: it could lead to a site the user hasn't approved, with their cookies.
       // force-cache: the copy Firefox just showed is usually still cached, so no new request.
       let r;
@@ -1542,8 +1597,14 @@ export const tools = {
     }
     if (checkAccessible(tab) === 'blank')
       return text(`Tab ${tab.id} is blank.`);
-    const r = await sendContent(tab.id, 0, 'pageText', { maxChars: PAGE_TEXT_MAX });
-    const notes = r.truncated ? [`(The page has ${r.totalChars} characters of text; only the first ${PAGE_TEXT_MAX} can be read.)`] : [];
+    const r = await sendContent(tab.id, 0, 'pageText', { maxChars: PAGE_TEXT_MAX, words: args.query ? queryWords(args.query) : undefined });
+    const notes = [];
+    if (r.leftOut)
+      notes.push(`(This is the page's main part. About ${r.leftOut} more characters outside it (menus, sidebars, footer) ${args.query ? 'were not searched' : 'are left out; a query that matches nothing in the main part searches them too'}. read_page shows them.)`);
+    if (r.truncated)
+      notes.push(`(The page has ${r.totalChars} characters of text; only the first ${PAGE_TEXT_MAX} can be read.)`);
+    if (r.shadowText)
+      notes.push('(Some text on this page sits inside web components, which this tool can\'t read; read_page shows it.)');
     return pagedText(`Title: ${r.title}\nURL: ${r.url}\nSource: ${r.source}`, r.text, args, { preformatted: !!r.preformatted, notes });
   },
 
@@ -1554,7 +1615,9 @@ export const tools = {
       const cond = { text: args.text || undefined, text_gone: args.text_gone || undefined, ref_gone: args.ref_gone || undefined, idle: args.until === 'idle' };
       if (!cond.text && !cond.text_gone && !cond.ref_gone && !cond.idle) {
         const secs = Math.max(0, Math.min(10, Number(args.duration ?? 1)));
-        await sleep(secs * 1000);
+        for (const end = Date.now() + secs * 1000; Date.now() < end; await sleep(Math.min(100, Math.max(0, end - Date.now()))))
+          assertLive(tab.id); // Stop, or the AI client gave up
+        assertLive(tab.id);
         return text(`Waited ${secs}s.`);
       }
       await ensurePermission(tab);
@@ -1573,6 +1636,10 @@ export const tools = {
     if (!blank) {
       await ensureContent(tab.id, 0);
       showActivity(tab.id);
+    } else if (action === 'screenshot' || action === 'zoom') {
+      // about:blank isn't always empty: a page can open such a window and fill it itself. There is no
+      // site to ask about and no way to grey anything out, so no picture (a GIF skips the frame).
+      return text(`Tab ${tab.id} is blank (${tab.url || 'about:blank'}), so there is no screenshot. Foxwright can't look at a window that a page opened without an address either. Navigate somewhere first.`);
     }
     if (action === 'screenshot')
       return screenshot(tab);
@@ -1818,14 +1885,14 @@ export const tools = {
     const dragTo = args.action === 'left_click_drag' && Array.isArray(args.drag_to) ? args.drag_to : null;
     const guard = state.confirmActions && (CONFIRM_CLICKS.has(args.action) || !!dragTo);
     const tab = await tabForPageTool(args, act ? 'full' : 'read');
-    const find = async () => {
+    const find = async (approved) => {
       if (args.ref)
-        return sendContent(tab.id, frameForRef(tab.id, args.ref), 'refPoint', { ref: args.ref, guard });
+        return sendContent(tab.id, frameForRef(tab.id, args.ref), 'refPoint', { ref: args.ref, guard, approved });
       if (!Array.isArray(args.coordinate))
         return null;
       const c = await toCss(tab, args.coordinate);
       const drag = dragTo ? { dx: dragTo[0] / c.scale - c.x, dy: dragTo[1] / c.scale - c.y } : undefined;
-      return sendContent(tab.id, 0, 'locate', { x: c.x, y: c.y, guard, drag });
+      return sendContent(tab.id, 0, 'locate', { x: c.x, y: c.y, guard, drag, approved });
     };
     let p = await find();
     if (!p)
@@ -1839,7 +1906,7 @@ export const tools = {
       await confirmAction(tab, p.conseq, args.action_summary);
       // The confirmation can stay open for minutes: the page may have moved or replaced the target.
       // Locate it again, and click only if it is still what the user confirmed.
-      const again = await find();
+      const again = await find(p.conseq);
       if (!again || !sameConseq(again.conseq, p.conseq) || frameIdFromPrefix(tab.id, again.prefix) !== frameId)
         throw new Error(`The page changed while the user was confirming "${p.conseq.name || p.conseq.role}", so Foxwright didn't click. Check the page (read_page or a screenshot) and try again.`);
       p = again;
@@ -1873,8 +1940,8 @@ export const tools = {
     // access unless focus is on a form control; everything else (or no action given) full access.
     const reading = args.action === 'key' && isReadingKeys(args.text);
     const tab = await tabForPageTool(args, reading ? 'read' : 'full');
-    if (checkAccessible(tab) === 'blank')
-      return { data: { frameId: 0 } };
+    if (checkAccessible(tab) === 'blank') // a page can fill such a window itself: no keys without an approved site
+      throw new Error(`Tab ${tab.id} is blank; navigate to a page first.`);
     const guard = state.confirmActions && !reading && (args.action === 'type' || args.action === 'key') ? { action: args.action, text: String(args.text ?? ''), repeat: args.repeat } : undefined;
     let f = await sendContent(tab.id, 0, 'focusInfo', { guard, waitEditable: !!args.forType });
     const frameId = frameIdFromPrefix(tab.id, f.prefix);
@@ -1884,7 +1951,7 @@ export const tools = {
     if (f.conseq) {
       await confirmAction(tab, f.conseq, args.action_summary);
       // Focus may have moved while the user was answering: type only into what they confirmed.
-      const again = await sendContent(tab.id, 0, 'focusInfo', { guard });
+      const again = await sendContent(tab.id, 0, 'focusInfo', { guard, approved: f.conseq });
       if (!sameConseq(again.conseq, f.conseq) || frameIdFromPrefix(tab.id, again.prefix) !== frameId)
         throw new Error(`Focus moved while the user was confirming "${f.conseq.name || f.conseq.role}", so Foxwright didn't ${args.action === 'type' ? 'type' : 'press the keys'}. Check the page and try again.`);
       f = { ...f, target: again.target, editable: again.editable };
@@ -2135,20 +2202,21 @@ export function clearApprovals() {
   approvedUploads.clear();
 }
 
-/* Injected (isolated world) by _click_arm / _click_check; self-contained. Descriptions follow the
-   content script's describe(): `<tag#id role=x> "label"`, without the values of password fields. */
+/* Injected (isolated world) by _click_arm / _click_check; self-contained. Descriptions are the
+   content script's own when it is there: `<tag#id role=x> "label"`, without the values of password fields. */
 function armClickProbe() {
   const g = globalThis;
   if (g.__foxwrightClickProbe)
     for (const t of ['pointerdown', 'mousedown']) removeEventListener(t, g.__foxwrightClickProbe.fn, true);
-  const describe = (el) => {
+  const describe = g.__foxwrightDescribe || ((el) => {
     const tag = el.tagName.toLowerCase();
     const role = el.getAttribute('role');
-    const secret = tag === 'input' && (el.type === 'password' || /cc-|password/.test(el.getAttribute('autocomplete') || ''));
-    const text = tag === 'body' || tag === 'html' ? '' : (el.textContent || '').slice(0, 200);
+    // The page script's own test (same isolated world); the rest is for a page without that script.
+    const secret = !!g.__foxwrightSecret?.(el) || (tag === 'input' && (el.type === 'password' || /cc-|password/.test(el.getAttribute('autocomplete') || '')));
+    const text = secret || tag === 'body' || tag === 'html' ? '' : (el.textContent || '').slice(0, 200);
     const label = (el.getAttribute('aria-label') || text.trim() || (secret ? '' : el.value) || el.getAttribute('title') || el.getAttribute('placeholder') || '').trim().replace(/\s+/g, ' ').slice(0, 60);
     return `<${tag}${el.id ? `#${el.id}` : ''}${role ? ` role=${role}` : ''}>${label ? ` "${label}"` : ''}`;
-  };
+  });
   const probe = { hit: null, at: Date.now() };
   probe.fn = (e) => {
     if (!e.isTrusted || probe.hit || Date.now() - probe.at > 10000)

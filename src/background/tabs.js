@@ -279,18 +279,41 @@ export function originOf(url) {
   }
 }
 
+const BLANK_URLS = ['', 'about:blank', 'about:newtab', 'about:home'];
+
+/**
+ * What the agent may be told about the page a tab shows: { url, title }. The full address (it can
+ * carry tokens) and the title only on approved sites; else just the site. Reader view and
+ * view-source show a site's page under an address of their own, so only the kind of page is named,
+ * and a page can fill an about:blank window and give it a title.
+ */
+export function shownPage(tab) {
+  const url = tab.url || '';
+  const o = originOf(url);
+  if (o)
+    return isAllowed(o, tab.id) ? { url, title: tab.title || '' } : { url: o, title: '' };
+  if (BLANK_URLS.includes(url))
+    return { url, title: '' };
+  try {
+    const u = new URL(url);
+    return { url: u.protocol === 'about:' ? `about:${u.pathname}` : u.protocol, title: '' };
+  } catch {
+    return { url: 'this address', title: '' };
+  }
+}
+
 export function checkAccessible(tab) {
   const url = tab.url || '';
-  if (url === 'about:blank' || url === '' || url === 'about:newtab' || url === 'about:home')
+  if (BLANK_URLS.includes(url))
     return 'blank';
   let u;
   try {
     u = new URL(url);
   } catch {
-    throw new Error(`Cannot access ${url}.`);
+    throw new Error(`Cannot access ${shownPage(tab).url}.`);
   }
   if (u.protocol === 'about:' || u.protocol === 'moz-extension:' || u.protocol === 'view-source:' || u.protocol === 'chrome:' || u.protocol === 'resource:')
-    throw new Error(`Firefox does not let extensions read or control ${url}. Navigate to a regular web page.`);
+    throw new Error(`Firefox does not let extensions read or control ${shownPage(tab).url} pages. Navigate to a regular web page.`);
   if (RESTRICTED_HOSTS.includes(u.hostname))
     throw new Error(`Firefox blocks all extensions on ${u.hostname} for security, so Foxwright cannot access it.`);
   return 'ok';
@@ -383,7 +406,7 @@ function grant(origin, answer, level) {
 }
 
 export function readOnlyError(origin, declined) {
-  return new Error(`${origin} is approved for reading only, so Foxwright won't click, type, fill in forms, upload files or run scripts there${declined ? ' (the user declined to allow it)' : ''}. You can still read it: read_page, find, get_page_text, screenshots, scrolling and navigation work. If you need to act on this site, ask the user; they can change its access in the Foxwright toolbar popup.`);
+  return new Error(`${origin} is approved for reading only, so Foxwright won't click, type, fill in forms, upload files or run scripts there${declined ? ' (the user declined to allow it)' : ''}. You can still read it: read_page, find, get_page_text, screenshots, scrolling and navigation work. If you need to act on this site, ask the user. To allow it, they remove the site with ✕ in the Foxwright toolbar popup; Foxwright then asks again.`);
 }
 
 function notAllowedError(origin, answer) {
@@ -441,7 +464,7 @@ export async function ensurePermission(tab, need = 'read') {
     return;
   const origin = originOf(tab.url);
   if (!origin)
-    throw new Error(`Cannot access ${tab.url}.`);
+    throw new Error(`Cannot access ${shownPage(tab).url}.`);
   await askForOrigin(origin, 'site', tab.title, need, tab.id);
 }
 
@@ -659,6 +682,8 @@ export async function injectPageHooks(tabId, frameId = 0) {
 
 const inContainer = tab => !!tab.cookieStoreId && tab.cookieStoreId !== 'firefox-default';
 
+const needsAsking = (tab, asked) => /^https?:/i.test(tab.url) && levelOf(originOf(tab.url), tab.id) === 'read' && asked !== tab.url;
+
 /**
  * What kind of document a tab that can't be scripted shows, when the response that loaded it
  * wasn't seen: the tab was dragged into the group, restored with Firefox, opened by a link, or
@@ -667,10 +692,12 @@ const inContainer = tab => !!tab.cookieStoreId && tab.cookieStoreId !== 'firefox
  * refetchTabDocument; keep the two in step): http(s) only, the site already approved, never a
  * container or private tab (the background page only has the default cookies), GET, redirects
  * not followed. Returns null when it may not ask or got no answer (a real error page).
+ * On a site approved for reading only, a request needs the person's OK first: only get_page_text
+ * asks for it, and passes the address they allowed as `asked`.
  */
-async function probeDocType(tab) {
+async function probeDocType(tab, asked) {
   const o = originOf(tab.url);
-  if (!/^https?:/i.test(tab.url) || !o || !isAllowed(o, tab.id) || tab.incognito || inContainer(tab))
+  if (!/^https?:/i.test(tab.url) || !o || !isAllowed(o, tab.id) || tab.incognito || inContainer(tab) || needsAsking(tab, asked))
     return null;
   const stop = new AbortController();
   const timer = setTimeout(() => stop.abort(), 5000);
@@ -697,12 +724,17 @@ async function probeDocType(tab) {
   }
 }
 
-export async function ensureContent(tabId, frameId = 0) {
+export async function ensureContent(tabId, frameId = 0, asked = undefined) {
   try {
     const r = await sendWithin(tabId, frameId, { foxwright: true, cmd: 'ping', prefix: framePrefix(tabId, frameId) }, 1500);
     if (r && r.ok)
       return;
   } catch { /* not injected yet */ }
+  // The page may have moved on since the caller checked its site (a wait follows it through a
+  // sign-in, say): nothing of Foxwright's goes into a page the person hasn't approved.
+  const o = await frameOriginOf(tabId, frameId).catch(() => null);
+  if (o && !isAllowed(o, tabId))
+    throw new Error(`Foxwright is not allowed to access ${o}: the user hasn't approved this site yet.${frameId === 0 ? ` Tab ${tabId} shows it now; the next tool call on the tab asks them.` : ''}`);
   // One frame at a time: embedded frames (ads, payment and login widgets) only get Foxwright's scripts
   // when a tool actually reaches into them, after their own site has been approved.
   const target = { tabId, frameIds: [frameId] };
@@ -715,13 +747,16 @@ export async function ensureContent(tabId, frameId = 0) {
       if (await hostAccessRevoked(t.url))
         throw hostAccessError(t.url);
       const seen = docTypes.get(tabId);
-      const doc = (seen && seen.url === bareUrl(t.url) ? seen : await probeDocType(t)) || { type: '', method: 'GET' };
+      const known = seen && seen.url === bareUrl(t.url) ? seen : null;
+      const doc = known || await probeDocType(t, asked) || { type: '', method: 'GET' };
       const ct = doc.type;
       if (/json/.test(ct))
         throw Object.assign(new Error(`Tab ${tabId} shows a JSON response in Firefox's built-in JSON viewer, which extensions can't read or screenshot. ${doc.method === 'GET' ? 'get_page_text can re-fetch it.' : `It was the answer to a ${doc.method} request, so it can't be re-fetched.`} To read JSON pages directly, the user can set devtools.jsonview.enabled = false in about:config.`), { jsonViewer: doc.method === 'GET' });
       if (/pdf/.test(ct))
         throw new Error(`Tab ${tabId} shows a PDF in Firefox's built-in PDF viewer, which extensions can't read or screenshot. Use get_page_text to read its text (it supports query and offset).`);
-      throw new Error(`Tab ${tabId} is showing a Firefox error or internal page${t.title ? ` ("${t.title}")` : ''} for ${t.url}, which extensions can't read. The site may be down or unreachable; check the URL or try navigating again.${inContainer(t) ? ' (If it is a PDF or JSON document: Foxwright can\'t tell in a Firefox container tab; ask the user to open it in a normal tab.)' : ''}`);
+      const p = shownPage(t);
+      const unknownDocument = !known && !inContainer(t) && needsAsking(t, asked);
+      throw Object.assign(new Error(`Tab ${tabId} is showing a Firefox error or internal page${p.title ? ` ("${p.title}")` : ''} for ${p.url}, which extensions can't read. The site may be down or unreachable; check the URL or try navigating again.${inContainer(t) ? ' (If it is a PDF or JSON document: Foxwright can\'t tell in a Firefox container tab; ask the user to open it in a normal tab.)' : ''}${unknownDocument ? ' (If it is a PDF or JSON document: this site is approved for reading only, so Foxwright didn\'t ask the server what it is; get_page_text asks the user, then reads it.)' : ''}`), { unknownDocument });
     }
     throw e;
   }
@@ -729,9 +764,15 @@ export async function ensureContent(tabId, frameId = 0) {
 
 // Commands that go on step by step in the page: when Foxwright gives up waiting, they must stop too.
 const STEPWISE = new Set(['type', 'key', 'drag', 'formInput']);
+// Commands that act in one go: the page may have done them just before the limit, without an answer.
+const AT_ONCE = new Set(['click', 'upload']);
 
 /** Send a command to the page. One that takes too long is told to stop, and the error says it began. */
 function deliver(tabId, frameId, msg, ms) {
+  // The page script needs both to refuse a command that a busy page let wait past the limit.
+  msg = { ...msg, sentAt: Date.now(), timeoutMs: ms };
+  if (AT_ONCE.has(msg.cmd))
+    return sendWithin(tabId, frameId, msg, ms, () => new Error(`The page didn't answer within ${Math.round(ms / 1000)} s (${msg.cmd}), so Foxwright gave up waiting. The ${msg.cmd} may have been done: check the page (read_page or a screenshot) before you continue, and don't simply repeat it.`));
   if (!STEPWISE.has(msg.cmd))
     return sendWithin(tabId, frameId, msg, ms);
   return sendWithin(tabId, frameId, msg, ms, () => {
@@ -773,6 +814,7 @@ export async function sendContent(tabId, frameId, cmd, args = {}, timeoutMs = 30
     const m = String(e?.message || e);
     if (/Receiving end does not exist|Could not establish connection/i.test(m)) {
       await ensureContent(tabId, frameId);
+      assertLive(tabId); // that may have waited for the page to load
       r = await deliver(tabId, frameId, msg, timeoutMs);
     } else {
       throw e;

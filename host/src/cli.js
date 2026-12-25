@@ -68,6 +68,10 @@ Usage:
 }
 
 main().catch((e) => {
-  console.error(e?.stack || e);
+  // A file or folder the person may not use is theirs to sort out: name it, without a stack trace.
+  if (cmd in OPTIONS && ['EACCES', 'EPERM', 'EROFS'].includes(e?.code))
+    console.error(`foxwright ${cmd} stopped: no permission for ${e.dest || e.path || 'a file it needs'} (${e.code}). Check who owns it and that you can write to it, then run this command again.`);
+  else
+    console.error(e?.stack || e);
   process.exit(1);
 });

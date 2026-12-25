@@ -483,8 +483,9 @@ await test('internal _mark (real input finds frames with it) does not touch a fr
   const F = `http://c.test:${P2}/basic.html?unapproved-frame`; // port P2: not the approved c.test:P3
   expect(!(await noWindow(h.call('navigate', { tabId, url: `${S}/frame-param.html?f=${encodeURIComponent(F)}` }))).isError, 'navigate');
   await sleep(800);
-  // An extension's frameId for a subframe is its BrowsingContext id.
-  const frameId = await chromeEval(d, `(() => { const find = (bc) => { if (bc.currentURI?.spec?.includes('unapproved-frame')) return bc.id; for (const c of bc.children) { const x = find(c); if (x) return x; } return 0; }; for (const b of gBrowser.browsers) { const x = find(b.browsingContext); if (x) return x; } return 0; })()`);
+  // An extension's frameId for a subframe is its BrowsingContext id. (Compare whole addresses: the
+  // page around the frame has the frame's address in its own query.)
+  const frameId = await chromeEval(d, `(() => { const find = (bc) => { if (bc.currentWindowGlobal?.documentURI?.spec === '${F}') return bc.id; for (const c of bc.children) { const x = find(c); if (x) return x; } return 0; }; for (const b of gBrowser.browsers) { const x = find(b.browsingContext); if (x) return x; } return 0; })()`);
   expect(frameId, 'could not find the frame\'s id');
   const raw = await openHelper(h.sock);
   try {
@@ -497,7 +498,7 @@ await test('internal _mark (real input finds frames with it) does not touch a fr
   const all = [];
   const walk = (cs) => { for (const c of cs || []) { all.push(c); walk(c.children); } };
   walk(await d.contexts());
-  const frame = all.find(c => c.url.includes('unapproved-frame'));
+  const frame = all.find(c => c.url === F);
   expect(frame, 'the unapproved frame never loaded');
   const tag = JSON.parse(await d.evalIn(frame.context, `JSON.stringify(document.documentElement.getAttribute('data-foxwright-probe'))`));
   expect(tag === null, `_mark wrote into a frame of a site nobody approved: ${tag}`);

@@ -27,13 +27,14 @@ const CSS = `
 @keyframes breathe { 50% { box-shadow: inset 0 0 0 2px rgba(214, 64, 36, .95), inset 0 0 40px 10px rgba(240, 120, 40, .45); } }
 .pill {
   position: fixed; left: 50%; bottom: 14px; transform: translateX(-50%) translateY(8px);
-  z-index: 2147483647; pointer-events: none; opacity: 0; transition: opacity .2s, transform .2s;
+  z-index: 2147483647; pointer-events: none; opacity: 0; transition: opacity .2s, transform .2s, visibility .2s;
+  visibility: hidden; /* faded out it must be gone for the keyboard and for screen readers too */
   display: flex; align-items: center; gap: 10px; padding: 7px 8px 7px 12px;
   background: #1b1714; color: #f6efe3; border-radius: 999px;
   font: 500 13px/1.2 ui-sans-serif, -apple-system, "Segoe UI", system-ui, sans-serif;
   box-shadow: 0 6px 24px rgba(0,0,0,.35), 0 0 0 1px rgba(255,255,255,.2);
 }
-.pill.on { opacity: 1; transform: translateX(-50%) translateY(0); pointer-events: auto; }
+.pill.on { visibility: visible; opacity: 1; transform: translateX(-50%) translateY(0); pointer-events: auto; }
 .pill.top { bottom: auto; top: 14px; }
 .pill .mark { width: 20px; height: 20px; flex: none; }
 .pill .what { max-width: min(60vw, 520px); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -42,11 +43,16 @@ const CSS = `
   all: unset; cursor: pointer; padding: 5px 12px; border-radius: 999px;
   background: #d64024; color: #fff; font-weight: 600; font-size: 12px; letter-spacing: .02em;
 }
-.pill button:hover { background: #ec5534; }
+.pill button:hover { background: #b83419; }
 .pill button:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
 @media (prefers-reduced-motion: reduce) {
   .glow.on { animation: none; }
   .glow, .pill { transition: none; }
+}
+/* Windows high contrast removes shadows and backgrounds, which is all these are drawn with. */
+@media (forced-colors: active) {
+  .glow.on { border: 3px solid Highlight; }
+  .pill, .pill button { border: 1px solid; }
 }
 `;
 
@@ -109,6 +115,11 @@ export function showActivity(ms = 6000, label?: string) {
   if (!pill) {
     pill = el('div', 'pill', undefined, [foxMark(), el('span', 'what', 'Foxwright is driving this tab')]);
     const stop = el('button', '', 'Stop');
+    // Not a Tab stop: the agent's own real key presses (Tab, then Enter) would reach it and pause
+    // Foxwright, and so would a person tabbing past the end of the page. It works with the mouse and
+    // from a screen reader's reading cursor; the keyboard way to stop is the shortcut (Alt+Shift+K).
+    stop.tabIndex = -1;
+    stop.setAttribute('aria-label', 'Stop Foxwright (pause the AI agent)');
     stop.title = 'Pause Foxwright. The AI can\'t act again until you resume it from the toolbar button.';
     stop.addEventListener('click', (e) => {
       if (!e.isTrusted)

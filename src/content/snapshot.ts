@@ -4,7 +4,7 @@
 
 import { generateAriaTree, renderAriaTreeAsJSON } from '../../vendor/playwright/injected/ariaSnapshot';
 import { renderAriaSnapshotAsYaml } from '../../vendor/playwright/isomorphic/ariaSnapshotRenderer';
-import { isSecretInput } from './secrets';
+import { isSecretInput, ownText } from './secrets';
 
 declare const browser: any;
 
@@ -160,12 +160,37 @@ function enrichEditors(nodes: any[]) {
   }
 }
 
+/**
+ * A control that is there to see but takes no clicks (pointer-events: none), as Bootstrap and
+ * Material UI style disabled buttons. It has no ref, so nothing can act on it, but the agent has to
+ * learn that it exists. Needs a tree rendered with boxes; a control without a size (a hidden native
+ * checkbox behind a styled one) is not meant.
+ */
+function isInert(n: any): boolean {
+  return !n.ref && n.disabled && INTERACTIVE_ROLES.has(n.role) && n.box?.width > 0 && n.box?.height > 0;
+}
+
+const INERT_NOTE = "(can't be clicked now)";
+
+function dropBoxes(nodes: any[]) {
+  for (const n of nodes) {
+    delete n.box;
+    if (n.children)
+      dropBoxes(n.children);
+  }
+}
+
 function inViewport(ref: string): boolean {
   const el = refMap.get(ref)?.deref();
   if (!el)
     return false;
   const r = el.getBoundingClientRect();
   return r.width > 0 && r.height > 0 && r.bottom > 0 && r.right > 0 && r.top < innerHeight && r.left < innerWidth;
+}
+
+/** The same for an element without a ref (pointer-events: none), by the box it was rendered with. */
+function boxInViewport(b: any): boolean {
+  return !!b && b.width > 0 && b.height > 0 && b.y + b.height > 0 && b.x + b.width > 0 && b.y < innerHeight && b.x < innerWidth;
 }
 
 /** Keep only what's on screen (plus the ancestors that give it context). */
@@ -176,7 +201,7 @@ function pruneToViewport(nodes: any[]): boolean {
     if (typeof n === 'string')
       continue;
     const kids = n.children ? pruneToViewport(n.children) : false;
-    const self = n.ref ? inViewport(n.ref) : false;
+    const self = n.ref ? inViewport(n.ref) : n.role !== 'generic' && boxInViewport(n.box);
     if (!kids && !self) {
       nodes.splice(i, 1);
       continue;
@@ -236,7 +261,8 @@ export function takeSnapshot(args: SnapshotArgs): SnapshotResult | { frameRedire
   const depth = args.depth ?? 25;
   const snapshot = generateAriaTree(root, { mode: 'ai', refPrefix, depth });
   remember(snapshot);
-  const { json } = renderAriaTreeAsJSON(snapshot, { mode: 'ai', refPrefix, depth });
+  const boxes = args.filter === 'interactive' || args.visible_only;
+  const { json } = renderAriaTreeAsJSON(snapshot, { mode: 'ai', refPrefix, depth, boxes });
   enrichEditors(json);
   if (args.visible_only)
     pruneToViewport(json);
@@ -252,9 +278,12 @@ export function takeSnapshot(args: SnapshotArgs): SnapshotResult | { frameRedire
       for (const n of nodes) {
         if (typeof n === 'string')
           continue;
-        if (n.ref && isInteractiveNode(n)) {
+        const inert = isInert(n);
+        if (inert || (n.ref && isInteractiveNode(n))) {
           const copy = { ...n };
           delete copy.children;
+          if (inert)
+            copy.text = copy.text ? `${copy.text} ${INERT_NOTE}` : INERT_NOTE;
           flat.push(copy);
         }
         if (n.children)
@@ -262,12 +291,15 @@ export function takeSnapshot(args: SnapshotArgs): SnapshotResult | { frameRedire
       }
     };
     walk(json);
+    dropBoxes(flat);
     yaml = flat.length ? renderAriaSnapshotAsYaml(flat) : '(no interactive elements found)';
   } else {
+    dropBoxes(json);
     yaml = renderAriaSnapshotAsYaml(json);
   }
 
   if (overlays.length) {
+    dropBoxes(overlays);
     const top = args.filter === 'interactive' ? overlays.map(o => ({ ...o, children: (o.children || []).filter((c: any) => typeof c !== 'string') })) : overlays;
     yaml = `- note: open popups/dialogs are listed first; the rest of the page follows\n${renderAriaSnapshotAsYaml(top)}\n${yaml}`;
   }
@@ -336,15 +368,15 @@ function tokens(s: string): string[] {
  */
 function plainName(el: Element): string {
   const h = el as HTMLElement;
-  const labelledBy = (el.getAttribute('aria-labelledby') || '').split(/\s+/).filter(Boolean).map(id => el.ownerDocument.getElementById(id)?.textContent || '').join(' ');
+  const labelledBy = (el.getAttribute('aria-labelledby') || '').split(/\s+/).filter(Boolean).map(id => ownText(el.ownerDocument.getElementById(id))).join(' ');
   let n = el.getAttribute('aria-label') || labelledBy;
   if (!n && (h instanceof HTMLInputElement || h instanceof HTMLTextAreaElement || h instanceof HTMLSelectElement)) {
     const buttonish = h instanceof HTMLInputElement && /^(submit|button|reset|image)$/.test(h.type);
-    n = h.labels?.[0]?.textContent || (h instanceof HTMLSelectElement ? '' : h.placeholder) || el.getAttribute('title')
+    n = ownText(h.labels?.[0] || null) || (h instanceof HTMLSelectElement ? '' : h.placeholder) || el.getAttribute('title')
       || (buttonish ? (h as HTMLInputElement).value || el.getAttribute('alt') || '' : '')
       || (isSecretInput(h) ? '(password field)' : h instanceof HTMLTextAreaElement ? '(text area)' : h instanceof HTMLSelectElement ? '(list)' : `(${(h as HTMLInputElement).type || 'text'} field)`);
   }
-  n = n || h.textContent || el.getAttribute('title') || '';
+  n = n || ownText(h) || el.getAttribute('title') || '';
   return n.replace(/\s+/g, ' ').trim().slice(0, 100);
 }
 
@@ -417,6 +449,9 @@ function collapsedNote(el: Element): string {
 /** Score how well an element matches a find query (word overlap, role words, exact name). */
 function scorer(query: string) {
   const q = tokens(query);
+  // Two letters are too few to look for inside other words in English, but most Chinese and Japanese
+  // words are two characters long, written without spaces between them.
+  const partOfWord = (t: string) => t.length > 2 || (t.length === 2 && /[\p{sc=Han}\p{sc=Hiragana}\p{sc=Katakana}\p{sc=Hangul}]/u.test(t));
   const qFull = query.toLowerCase().trim();
   return (hay: string, role: string, ancestorsText: string, nameText: string, containerish: boolean) => {
     const hayTokens = new Set(tokens(hay));
@@ -425,7 +460,7 @@ function scorer(query: string) {
     for (const t of q) {
       if (hayTokens.has(t))
         score += 3;
-      else if (t.length > 2 && hay.includes(t))
+      else if (partOfWord(t) && hay.includes(t))
         score += 2;
       else if (roleWords.has(t))
         score += 1.5;
@@ -486,7 +521,7 @@ export function findElements(query: string) {
   const root = document.body || document.documentElement;
   const snapshot = generateAriaTree(root, { mode: 'ai', refPrefix });
   remember(snapshot);
-  const { json } = renderAriaTreeAsJSON(snapshot, { mode: 'ai', refPrefix });
+  const { json } = renderAriaTreeAsJSON(snapshot, { mode: 'ai', refPrefix, boxes: true });
   const scoreOf = scorer(query);
   const scored: { score: number; node: any; hidden?: Element }[] = [];
 
@@ -507,7 +542,7 @@ export function findElements(query: string) {
         continue;
       const own = [n.name, n.text, n.placeholder, n.url].filter(Boolean).join(' ');
       const isContainer = CONTAINER_ROLES.has(n.role);
-      if (n.ref && !(isContainer && !isInteractiveNode(n) && n.children?.some((c: any) => typeof c !== 'string'))) {
+      if ((n.ref || isInert(n)) && !(isContainer && !isInteractiveNode(n) && n.children?.some((c: any) => typeof c !== 'string'))) {
         const directText = (n.children || []).filter((c: any) => typeof c === 'string').join(' ');
         const hay = (own + ' ' + (n.name ? '' : (isContainer ? directText : textOf(n)))).toLowerCase();
         const score = scoreOf(hay, n.role, ancestorsText, String(n.name || n.text || ''), isContainer && !isInteractiveNode(n));
@@ -520,7 +555,7 @@ export function findElements(query: string) {
   };
   walk(json, '');
   scored.push(...hiddenMatches(scoreOf));
-  scored.sort((a, b) => b.score - a.score);
+  scored.sort((a, b) => b.score - a.score || Number(!a.node.ref) - Number(!b.node.ref));
   const best = scored.length ? scored[0].score : 0;
   const top = scored.filter(s => s.score >= Math.max(1, best * 0.5)).slice(0, 20);
 
@@ -528,7 +563,7 @@ export function findElements(query: string) {
     const name = node.name ? ` ${JSON.stringify(String(node.name))}` : (node.text ? ` ${JSON.stringify(String(node.text).slice(0, 80))}` : '');
     if (hidden)
       return { line: `- ${node.role}${name} (hidden: inside a collapsed section${expanderText(hidden)})`, center: null };
-    const el = refMap.get(node.ref)?.deref();
+    const el = node.ref ? refMap.get(node.ref)?.deref() : undefined;
     let center: { x: number; y: number; inView: boolean } | null = null;
     let note = '';
     if (el) {
@@ -538,7 +573,7 @@ export function findElements(query: string) {
       note = collapsedNote(el);
     }
     const extra = [node.placeholder ? `placeholder=${JSON.stringify(String(node.placeholder))}` : '', node.url ? `url=${JSON.stringify(String(node.url))}` : '', node.checked ? '[checked]' : '', node.disabled ? '[disabled]' : ''].filter(Boolean).join(' ');
-    return { line: `- ${node.role}${name} [ref=${node.ref}]${extra ? ' ' + extra : ''}`, center, ...(note ? { note } : {}) };
+    return { line: `- ${node.role}${name}${node.ref ? ` [ref=${node.ref}]` : ''}${extra ? ' ' + extra : ''}${node.ref ? '' : ` ${INERT_NOTE}`}`, center, ...(note ? { note } : {}) };
   });
   return { items, total: scored.length };
 }

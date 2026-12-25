@@ -1,6 +1,6 @@
 {
   "name": "foxwright-firefox",
-  "version": "0.9.1",
+  "version": "0.10.0",
   "description": "MCP server + native helper that lets AI agents like Claude drive your real Firefox through the Foxwright extension.",
   "mcpName": "io.github.william-ricchiuti/foxwright",
   "license": "Apache-2.0",
