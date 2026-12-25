@@ -176,4 +176,18 @@ await test('a document on a read-only site is not requested to find out what it 
   ff.onContent = answers;
 });
 
+// ---------- containers ----------
+
+await test('a link that opens a new tab isn\'t opened outside the container it was clicked in', async () => {
+  ff.onContent = async (id, m) => (m.cmd === 'click' ? { ok: true, result: { target: 'link "Next"', openUrl: 'https://a.test/next', mayNavigate: false } } : answers(id, m));
+  const opened = () => ff.calls.filter(c => c[0] === 'tabs.create').length;
+  ff.tabs.get(1).cookieStoreId = 'firefox-default';
+  await ff.call('computer', { tabId: 1, action: 'left_click', ref: 'e1' });
+  expect(opened() === 1, 'a normal tab should still open the link');
+  ff.addTab(20, 'https://a.test/', { cookieStoreId: 'firefox-container-2' });
+  const { r } = await answering(() => ff.call('computer', { tabId: 20, action: 'left_click', ref: 'e1' }), 'once');
+  expect(opened() === 1 && /navigate this tab \(20\)/.test(r.text) && /https:\/\/a\.test\/next/.test(r.text), `${opened()} tabs opened; ${r.error || r.text}`);
+  ff.onContent = answers;
+});
+
 finish();

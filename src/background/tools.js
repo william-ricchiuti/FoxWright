@@ -2,7 +2,7 @@
 // agents (and skills written for Chrome) work unchanged.
 /* global browser */
 import { state, publicStatus, cleanSummary, PAUSED_MSG, assertLive } from './state.js';
-import { groupTabs, ensureGroup, createAgentTab, requireTab, ensurePermission, ensureOriginPermission, ensureFramePermission, isFrameAllowed, frameOriginOf, isAllowed, originOf, ensureContent, sendContent, frameForRef, frameIdFromPrefix, frameOrigin, showActivity, checkAccessible, noteContainer, addToGroup, injectPageHooks, ensureFrameLevel, isReadingKeys, hostAccessRevoked, hostAccessError, levelOf, shownPage } from './tabs.js';
+import { groupTabs, ensureGroup, createAgentTab, requireTab, ensurePermission, ensureOriginPermission, ensureFramePermission, isFrameAllowed, frameOriginOf, isAllowed, originOf, ensureContent, sendContent, frameForRef, frameIdFromPrefix, frameOrigin, showActivity, checkAccessible, noteContainer, containerOfTab, addToGroup, injectPageHooks, ensureFrameLevel, isReadingKeys, hostAccessRevoked, hostAccessError, levelOf, shownPage } from './tabs.js';
 import { askUser, cancelPairPrompts } from './prompt.js';
 import { netLog, docTypes } from './netlog.js';
 import { extractPdfText, PdfError } from './pdftext.js';
@@ -1001,6 +1001,10 @@ async function afterAction(tab, before, r) {
     // The URL comes from the page's link: same checks as navigate (http(s) only, approved site).
     try {
       const url = normalizeUrl(r.openUrl);
+      // Without the "cookies" permission Foxwright can only open tabs outside containers, where the
+      // site would see the person's other login.
+      if (containerOfTab(tab.id))
+        throw new Error(`this tab is in a Firefox container, and Foxwright can only open new tabs outside it, with other logins. To follow the link in the container, navigate this tab (${tab.id}) to that address.`);
       assertLive(tab.id);
       const before = levelOf(originOf(url), tab.id);
       await ensureOriginPermission(url, undefined, 'read', tab.id);
