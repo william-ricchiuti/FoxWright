@@ -209,10 +209,12 @@ export function nodeCandidates({ execPath = process.execPath, env = process.env,
   return { stable, shims };
 }
 
+const isObj = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
+
 /**
- * Claude Desktop's settings file: { cfg, text } (cfg is {} when there is no file yet), or { error }
- * when the file is there but can't be used as it is. An unreadable file must never be taken for
- * an empty one: writing it back would drop the user's other MCP servers.
+ * A Claude Desktop settings file: { cfg, text } (cfg is {} when there is no file yet), or { error, text }
+ * when the file is there but can't be used as it is (no text if it can't be read). An unreadable
+ * file must never be taken for an empty one: writing it back would drop the user's other MCP servers.
  */
 function readDesktopConfig(cfgPath) {
   let text;
@@ -227,11 +229,10 @@ function readDesktopConfig(cfgPath) {
   try {
     cfg = JSON.parse(text.replace(/^\uFEFF/, ''));
   } catch (e) {
-    return { error: `isn't valid JSON (${e.message})` };
+    return { error: `isn't valid JSON (${e.message})`, text };
   }
-  const isObj = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
   if (!isObj(cfg) || (cfg.mcpServers !== undefined && !isObj(cfg.mcpServers)))
-    return { error: "doesn't have the expected shape (a JSON object with an \"mcpServers\" object)" };
+    return { error: "doesn't have the expected shape (a JSON object with an \"mcpServers\" object)", text };
   return { cfg, text };
 }
 
@@ -459,6 +460,43 @@ function claudeDesktopConfigPath() {
   return path.join(home, '.config', 'Claude', 'claude_desktop_config.json');
 }
 
+/**
+ * The environment variables of Claude Code's own Foxwright entry, as `claude mcp add` options: setup
+ * removes that entry and adds it again, and settings like FOXWRIGHT_TRUSTED=0 must survive that.
+ */
+function claudeCodeEnvArgs() {
+  let env = null;
+  try {
+    env = JSON.parse(fs.readFileSync(path.join(process.env.CLAUDE_CONFIG_DIR || os.homedir(), '.claude.json'), 'utf8')).mcpServers.foxwright.env;
+  } catch { /* no entry */ }
+  return Object.entries(isObj(env) ? env : {}).filter(([, v]) => typeof v === 'string').flatMap(([k, v]) => ['--env', `${k}=${v}`]);
+}
+
+/** Folders of installed Windows apps (MSIX packages) whose name matches: %LOCALAPPDATA%\Packages\<name>. */
+function packageDirs(re) {
+  if (!isWin)
+    return [];
+  const dir = path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local'), 'Packages');
+  try {
+    return fs.readdirSync(dir).filter(n => re.test(n)).map(n => path.join(dir, n));
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Every settings file Claude Desktop may read, the usual one first. On Windows it can be installed as
+ * a package, and Windows then keeps the AppData files the app creates in the package's own folder
+ * and opens that copy first. Only while there is no such copy does the app get the usual file, so
+ * a copy is listed only if it exists: creating one would hide the servers in the usual file.
+ * (https://learn.microsoft.com/windows/msix/desktop/desktop-to-uwp-behind-the-scenes; the package
+ * name is from user reports. Not tried on a real Windows computer yet.)
+ */
+function claudeDesktopConfigPaths() {
+  return [claudeDesktopConfigPath(), ...packageDirs(/^Claude_[a-z0-9]+$/i)
+    .map(d => path.join(d, 'LocalCache', 'Roaming', 'Claude', 'claude_desktop_config.json')).filter(f => fs.existsSync(f))];
+}
+
 /** A Claude Desktop config with nothing in it but an empty mcpServers (what setup creates, minus Foxwright). */
 function isEmptyDesktopConfig(cfg, ignore = []) {
   if (!cfg || typeof cfg !== 'object' || Array.isArray(cfg))
@@ -544,18 +582,22 @@ function removeOldInstall(old, label, { quiet = false } = {}) {
       }
     } catch { /* not registered */ }
   }
-  const cfgPath = claudeDesktopConfigPath();
-  try {
-    const cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
-    const e = cfg.mcpServers?.[old];
-    if (e && JSON.stringify(e.args || []).match(oldHelper)) {
-      delete cfg.mcpServers[old];
-      backupOnce(cfgPath);
-      writeUserFile(cfgPath, JSON.stringify(cfg, null, 2) + '\n');
-      did.claudeDesktop = true;
-      say(`Removed the old "${old}" entry from Claude Desktop (${cfgPath}).`);
+  for (const cfgPath of claudeDesktopConfigPaths()) {
+    const { cfg, text, error } = readDesktopConfig(cfgPath);
+    const e = cfg?.mcpServers?.[old];
+    try {
+      if (e && Array.isArray(e.args) && e.args.some(a => oldHelper.test(a))) {
+        delete cfg.mcpServers[old];
+        backupOnce(cfgPath);
+        writeUserFile(cfgPath, JSON.stringify(cfg, null, 2) + '\n');
+        did.claudeDesktop = true;
+        say(`Removed the old "${old}" entry from Claude Desktop (${cfgPath}).`);
+      } else if (error && !quiet && oldHelper.test((text || '').replace(/\\\\/g, '\\')))
+        console.log(c.warn(`Couldn't remove the old "${old}" entry from Claude Desktop (${cfgPath} ${error}). Delete it there yourself.`));
+    } catch (err) {
+      console.log(c.warn(`Couldn't remove the old "${old}" entry from Claude Desktop (${err.message}). Delete it from ${cfgPath} yourself.`));
     }
-  } catch { /* no config */ }
+  }
   // Our files in the old folder, then the folder only if nothing else is left in it.
   if (fs.existsSync(oldApp) || fs.existsSync(path.join(oldDir, old + (isWin ? '-host.bat' : '-host')))) {
     did.found = true;
@@ -827,7 +869,8 @@ export async function setup(flags) {
 
   // 4. Hook up AI clients. A failure here never undoes the steps above: say what to run instead.
   const { command, args } = mcpCommand();
-  const claudeCodeCmd = displayCmd(['claude', 'mcp', 'add', '--scope', 'user', 'foxwright', '--', command, ...args]);
+  const addToClaudeCode = ['mcp', 'add', '--scope', 'user', 'foxwright', ...claudeCodeEnvArgs(), '--', command, ...args];
+  const claudeCodeCmd = displayCmd(['claude', ...addToClaudeCode]);
   const hooked = []; // AI clients setup connected just now
   if (flags.includes('--claude-code') || flags.includes('--all')) {
     const claude = which('claude');
@@ -836,7 +879,7 @@ export async function setup(flags) {
         runClaude(claude, ['mcp', 'remove', '--scope', 'user', 'foxwright'], { stdio: 'ignore' });
       } catch { /* not there yet */ }
       try {
-        runClaude(claude, ['mcp', 'add', '--scope', 'user', 'foxwright', '--', command, ...args], { stdio: 'inherit' });
+        runClaude(claude, addToClaudeCode, { stdio: 'inherit' });
         console.log(c.ok('Added Foxwright to Claude Code (user scope).'));
         hooked.push('Claude Code');
       } catch (e) {
@@ -847,49 +890,59 @@ export async function setup(flags) {
     }
   }
   if (flags.includes('--claude-desktop') || flags.includes('--all')) {
-    const cfgPath = claudeDesktopConfigPath();
+    const cfgPaths = claudeDesktopConfigPaths();
+    const folder = path.dirname(cfgPaths[0]);
     // There is no official Claude Desktop for Linux: don't invent a config folder for it.
-    if (process.platform === 'linux' && !fs.existsSync(path.dirname(cfgPath))) {
-      console.log(c.warn(`Skipped Claude Desktop: ${path.dirname(cfgPath)} doesn't exist yet. If you use Claude Desktop, open it once, then run setup again.`));
+    if (process.platform === 'linux' && !fs.existsSync(folder)) {
+      console.log(c.warn(`Skipped Claude Desktop: ${folder} doesn't exist yet. If you use Claude Desktop, open it once, then run setup again.`));
     } else {
-      try {
-        const { cfg, text, error } = readDesktopConfig(cfgPath);
-        if (error)
-          throw new Error(`the file ${error}; it was left as it is`);
-        cfg.mcpServers = cfg.mcpServers || {};
-        cfg.mcpServers.foxwright = { command, args };
-        const next = JSON.stringify(cfg, null, 2) + '\n';
-        // Nothing to change (setup run again): leave the file and its backup alone.
-        if (next !== text) {
-          mkdirTracked(path.dirname(cfgPath), created);
-          backupOnce(cfgPath);
-          writeUserFile(cfgPath, next);
+      const added = [];
+      for (const cfgPath of cfgPaths) {
+        try {
+          const { cfg, text, error } = readDesktopConfig(cfgPath);
+          if (error)
+            throw new Error(`the file ${error}; it was left as it is`);
+          cfg.mcpServers = cfg.mcpServers || {};
+          // What the person added to the entry stays, such as "env" (FOXWRIGHT_TRUSTED, FOXWRIGHT_GIF_DIR).
+          const had = cfg.mcpServers.foxwright;
+          cfg.mcpServers.foxwright = { ...(isObj(had) ? had : {}), command, args };
+          const next = JSON.stringify(cfg, null, 2) + '\n';
+          // Nothing to change (setup run again): leave the file and its backup alone.
+          if (next !== text) {
+            mkdirTracked(path.dirname(cfgPath), created);
+            backupOnce(cfgPath);
+            writeUserFile(cfgPath, next);
+          }
+          added.push(cfgPath);
+        } catch (e) {
+          console.log(c.warn(`Couldn't add Foxwright to Claude Desktop (${e.message}). Add it to ${cfgPath} yourself (see below).`));
         }
-        console.log(c.ok(`Added Foxwright to Claude Desktop (${cfgPath}). Quit Claude Desktop completely (not just its window) and open it again to load it.`));
-        hooked.push('Claude Desktop');
-      } catch (e) {
-        console.log(c.warn(`Couldn't add Foxwright to Claude Desktop (${e.message}). Add it to ${cfgPath} yourself (see below).`));
       }
+      if (added.length)
+        console.log(c.ok(`Added Foxwright to Claude Desktop (${added.join(' and ')}). Quit Claude Desktop completely (not just its window) and open it again to load it.`));
+      if (added.length === cfgPaths.length)
+        hooked.push('Claude Desktop');
     }
   } else {
     // No flag, but Claude Desktop already has a Foxwright entry: keep it pointing at the Node.js
     // chosen now (a Node upgrade removes the old path). Never adds the entry or the file.
-    const cfgPath = claudeDesktopConfigPath();
-    try {
-      const { cfg } = readDesktopConfig(cfgPath);
-      const e = cfg?.mcpServers?.foxwright;
-      // Only an entry that runs our installed helper (what setup writes): one the user wrote by
-      // hand, for example with npx, is theirs and stays as it is.
-      const ours = e && typeof e === 'object' && Array.isArray(e.args) && e.args[0] === appScript();
-      if (ours && (e.command !== command || JSON.stringify(e.args) !== JSON.stringify(args))) {
-        const was = displayCmd([String(e.command), ...(Array.isArray(e.args) ? e.args.map(String) : [])]);
-        cfg.mcpServers.foxwright = { ...e, command, args };
-        backupOnce(cfgPath);
-        writeUserFile(cfgPath, JSON.stringify(cfg, null, 2) + '\n');
-        console.log(c.ok(`Updated Foxwright's entry in Claude Desktop (${cfgPath}): it now starts ${displayCmd([command, ...args])} (was ${was}). Quit Claude Desktop completely and open it again to load it.`));
+    for (const cfgPath of claudeDesktopConfigPaths()) {
+      try {
+        const { cfg } = readDesktopConfig(cfgPath);
+        const e = cfg?.mcpServers?.foxwright;
+        // Only an entry that runs our installed helper (what setup writes): one the user wrote by
+        // hand, for example with npx, is theirs and stays as it is.
+        const ours = e && typeof e === 'object' && Array.isArray(e.args) && e.args[0] === appScript();
+        if (ours && (e.command !== command || JSON.stringify(e.args) !== JSON.stringify(args))) {
+          const was = displayCmd([String(e.command), ...(Array.isArray(e.args) ? e.args.map(String) : [])]);
+          cfg.mcpServers.foxwright = { ...e, command, args };
+          backupOnce(cfgPath);
+          writeUserFile(cfgPath, JSON.stringify(cfg, null, 2) + '\n');
+          console.log(c.ok(`Updated Foxwright's entry in Claude Desktop (${cfgPath}): it now starts ${displayCmd([command, ...args])} (was ${was}). Quit Claude Desktop completely and open it again to load it.`));
+        }
+      } catch (e) {
+        console.log(c.warn(`Couldn't update Foxwright's entry in Claude Desktop (${e.message}). Run: ${SETUP_LATEST} --claude-desktop`));
       }
-    } catch (e) {
-      console.log(c.warn(`Couldn't update Foxwright's entry in Claude Desktop (${e.message}). Run: ${SETUP_LATEST} --claude-desktop`));
     }
   }
   try {
@@ -1313,16 +1366,22 @@ export async function doctor({ share = false } = {}) {
   }
   // Claude Desktop starts the MCP server with the Node.js path setup wrote into its settings; an
   // upgrade (nvm and the like) removes that path, and Claude Desktop then has no Foxwright tools.
-  const desktop = readDesktopConfig(claudeDesktopConfigPath()).cfg?.mcpServers?.foxwright;
-  if (desktop && typeof desktop.command === 'string' && path.isAbsolute(desktop.command)) {
-    const there = fs.existsSync(desktop.command);
-    report.push(`Claude Desktop entry's Node.js: ${there ? 'found' : 'missing'}`);
-    if (there)
-      ok(`Claude Desktop starts Foxwright with ${desktop.command}`);
+  const desktop = claudeDesktopConfigPaths().map(file => ({ file, entry: readDesktopConfig(file).cfg?.mcpServers?.foxwright }));
+  const starts = [...new Set(desktop.map(d => d.entry?.command).filter(cmd => typeof cmd === 'string' && path.isAbsolute(cmd)))];
+  if (starts.length)
+    report.push(`Claude Desktop entry's Node.js: ${starts.every(cmd => fs.existsSync(cmd)) ? 'found' : 'missing'}`);
+  for (const cmd of starts) {
+    if (fs.existsSync(cmd))
+      ok(`Claude Desktop starts Foxwright with ${cmd}`);
     else
-      bad(`Claude Desktop's Foxwright entry starts ${desktop.command}, which is gone (an upgrade or a version-manager cleanup removes old Node versions), so Claude Desktop can't start Foxwright`,
+      bad(`Claude Desktop's Foxwright entry starts ${cmd}, which is gone (an upgrade or a version-manager cleanup removes old Node versions), so Claude Desktop can't start Foxwright`,
         `Point Claude Desktop at the Node.js you have now: ${SETUP_LATEST} --claude-desktop . Then quit Claude Desktop completely and open it again.`);
   }
+  // Windows only (claudeDesktopConfigPaths()): the entry is in the usual file, but the app has a copy of its own.
+  const hidden = desktop[0].entry ? desktop.find(d => !d.entry) : null;
+  if (hidden)
+    warn(`Foxwright is in Claude Desktop's settings file ${desktop[0].file}, but not in ${hidden.file}, which a Claude Desktop installed as a Windows package reads instead`,
+      `If Claude Desktop doesn't show Foxwright's tools, run: ${SETUP_LATEST} --claude-desktop . Then quit Claude Desktop completely and open it again.`);
   if (isWin) {
     try {
       execFileSync('reg', ['query', REG_KEY], { stdio: 'ignore' });
@@ -1520,35 +1579,44 @@ export async function uninstall() {
       console.log(c.ok('Removed Foxwright from Claude Code.'));
     } catch { /* wasn't registered */ }
   }
-  const cfgPath = claudeDesktopConfigPath();
-  try {
-    const cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
-    if (cfg.mcpServers?.foxwright) {
-      delete cfg.mcpServers.foxwright;
-      if (isEmptyDesktopConfig(cfg)) {
-        // Nothing but our entry was in it: setup made this file, so take it (and its backup) away.
-        fs.rmSync(cfgPath, { force: true });
-        // Its backups too (.bak, .bak.2, ...), when they hold nothing but Foxwright either.
-        let names = [];
-        try {
-          names = fs.readdirSync(path.dirname(cfgPath)).filter(n => n === path.basename(cfgPath) + '.bak' || new RegExp(`^${path.basename(cfgPath).replace(/\./g, '\\.')}\\.bak\\.\\d+$`).test(n));
-        } catch { /* folder gone */ }
-        for (const n of names) {
-          let bak = null;
-          try {
-            bak = JSON.parse(fs.readFileSync(path.join(path.dirname(cfgPath), n), 'utf8'));
-          } catch { /* unreadable: keep it */ }
-          if (bak && isEmptyDesktopConfig(bak, ['foxwright']))
-            fs.rmSync(path.join(path.dirname(cfgPath), n), { force: true });
-        }
-        console.log(c.ok(`Removed Foxwright from Claude Desktop (deleted ${cfgPath}, which held nothing else).`));
-      } else {
-        backupOnce(cfgPath);
-        writeUserFile(cfgPath, JSON.stringify(cfg, null, 2) + '\n');
-        console.log(c.ok(`Removed Foxwright from Claude Desktop (${cfgPath}).`));
+  const byHand = (cfgPath, why) => console.log(c.warn(`Couldn't remove Foxwright from Claude Desktop (${why}): it will keep trying to start Foxwright. Delete the "foxwright" entry from ${cfgPath} yourself.`));
+  for (const cfgPath of claudeDesktopConfigPaths()) {
+    try {
+      const { cfg, text, error } = readDesktopConfig(cfgPath);
+      if (error) {
+        if (text === undefined || text.includes('foxwright'))
+          byHand(cfgPath, `the file ${error}`);
+        continue;
       }
+      if (cfg.mcpServers?.foxwright) {
+        delete cfg.mcpServers.foxwright;
+        if (isEmptyDesktopConfig(cfg)) {
+          // Nothing but our entry was in it: setup made this file, so take it (and its backup) away.
+          fs.rmSync(cfgPath, { force: true });
+          // Its backups too (.bak, .bak.2, ...), when they hold nothing but Foxwright either.
+          let names = [];
+          try {
+            names = fs.readdirSync(path.dirname(cfgPath)).filter(n => n === path.basename(cfgPath) + '.bak' || new RegExp(`^${path.basename(cfgPath).replace(/\./g, '\\.')}\\.bak\\.\\d+$`).test(n));
+          } catch { /* folder gone */ }
+          for (const n of names) {
+            let bak = null;
+            try {
+              bak = JSON.parse(fs.readFileSync(path.join(path.dirname(cfgPath), n), 'utf8'));
+            } catch { /* unreadable: keep it */ }
+            if (bak && isEmptyDesktopConfig(bak, ['foxwright']))
+              fs.rmSync(path.join(path.dirname(cfgPath), n), { force: true });
+          }
+          console.log(c.ok(`Removed Foxwright from Claude Desktop (deleted ${cfgPath}, which held nothing else).`));
+        } else {
+          backupOnce(cfgPath);
+          writeUserFile(cfgPath, JSON.stringify(cfg, null, 2) + '\n');
+          console.log(c.ok(`Removed Foxwright from Claude Desktop (${cfgPath}).`));
+        }
+      }
+    } catch (e) {
+      byHand(cfgPath, e.message);
     }
-  } catch { /* no config */ }
+  }
   // The rest of ~/.foxwright: socket, pipe id, logs.
   // Only a folder that is clearly Foxwright's own: FOXWRIGHT_HOME could point anywhere.
   const dir = foxwrightDir();

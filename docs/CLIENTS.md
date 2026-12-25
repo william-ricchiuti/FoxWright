@@ -49,6 +49,12 @@ Add Foxwright inside `"mcpServers"` (keep any servers already there):
 
 On Windows, write each backslash twice inside JSON: `"C:\\Program Files\\nodejs\\node.exe"`. Setup's printout already does this.
 
+**Windows, Foxwright doesn't show up after the restart:** Claude Desktop may be installed as a Windows package. It then can have its own copy of the settings file and read that one instead, even though **Edit Config** may open the usual file:
+
+`%LOCALAPPDATA%\Packages\Claude_pzs8sxrjxfjjc\LocalCache\Roaming\Claude\claude_desktop_config.json`
+
+If that file exists, `setup --claude-desktop` adds Foxwright there too, `doctor` says if it is missing there, and `uninstall` removes it. By hand, add the entry to that file as well. Don't create the file if it isn't there: Claude Desktop then reads the usual one. This follows [user reports](https://github.com/anthropics/claude-code/issues/26073) and [Microsoft's description of packaged apps](https://learn.microsoft.com/en-us/windows/msix/desktop/desktop-to-uwp-behind-the-scenes); it hasn't been tried on a real Windows computer yet.
+
 ## Cursor
 
 Add the same `"mcpServers"` entry as Claude Desktop to `~/.cursor/mcp.json` (all projects) or `.cursor/mcp.json` in one project:

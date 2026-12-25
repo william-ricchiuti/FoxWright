@@ -50,7 +50,7 @@ function sandbox() {
   const bin = path.join(home, 'bin');
   fs.mkdirSync(bin);
   const env = { ...process.env, HOME: home, USERPROFILE: home, PATH: `${bin}${path.delimiter}/usr/bin${path.delimiter}/bin`, FOXWRIGHT_TEST_PS: '', FOXWRIGHT_BIDI_PORT: '1' };
-  for (const k of ['FOXWRIGHT_HOME', 'FOXWRIGHT_SOCKET', 'FOXWRIGHT_NATIVE_MANIFEST_DIR', 'FOXWRIGHT_BIDI_URL', 'XDG_CONFIG_HOME', 'FNM_DIR', 'VOLTA_HOME', 'MISE_DATA_DIR', 'ASDF_DATA_DIR'])
+  for (const k of ['FOXWRIGHT_HOME', 'FOXWRIGHT_SOCKET', 'FOXWRIGHT_NATIVE_MANIFEST_DIR', 'FOXWRIGHT_BIDI_URL', 'XDG_CONFIG_HOME', 'FNM_DIR', 'VOLTA_HOME', 'MISE_DATA_DIR', 'ASDF_DATA_DIR', 'CLAUDE_CONFIG_DIR'])
     delete env[k];
   const run = (args, extra = {}, file = cli) => {
     const r = spawnSync(process.execPath, [file, ...args], { env: { ...env, ...extra }, encoding: 'utf8', timeout: 60000 });
@@ -400,6 +400,106 @@ await test('Claude Desktop entry with a Node.js that is gone: doctor reports it,
   r = sb.run(['setup']);
   expect(r.code === 0 && fs.readFileSync(cfg, 'utf8') === broken, r.out);
 });
+
+await test('uninstall and setup handle a Claude Desktop config with a byte-order mark; one they can\'t read is named, with what to delete', () => {
+  const sb = sandbox();
+  const cfgDir = isMac ? path.join(sb.home, 'Library/Application Support/Claude') : path.join(sb.home, '.config/Claude');
+  const cfg = path.join(cfgDir, 'claude_desktop_config.json');
+  const read = () => JSON.parse(fs.readFileSync(cfg, 'utf8').replace(/^\uFEFF/, '')).mcpServers;
+  fs.mkdirSync(cfgDir, { recursive: true });
+  fs.writeFileSync(cfg, JSON.stringify({ mcpServers: { other: { command: 'x' } } }));
+  expect(sb.run(['setup', '--claude-desktop']).code === 0, 'setup');
+  const withEntry = fs.readFileSync(cfg, 'utf8');
+  // Windows Notepad and PowerShell save a mark at the start.
+  fs.writeFileSync(cfg, '\uFEFF' + withEntry);
+  let r = sb.run(['uninstall']);
+  expect(r.code === 0 && read().other && !read().foxwright && /Removed Foxwright from Claude Desktop/.test(r.out), r.out + fs.readFileSync(cfg, 'utf8'));
+  // Comments: not something to rewrite, but the entry would stay behind, so say it.
+  const commented = withEntry.replace('{\n', '{\n  // my servers\n');
+  fs.writeFileSync(cfg, commented);
+  expect(sb.run(['setup']).code === 0, 'setup again');
+  r = sb.run(['uninstall']);
+  expect(fs.readFileSync(cfg, 'utf8') === commented, 'the file was rewritten');
+  expect(/Couldn't remove Foxwright from Claude Desktop/.test(r.out) && r.out.includes(`Delete the "foxwright" entry from ${cfg} yourself`), r.out);
+  // Unreadable, but Foxwright isn't in it: nothing to say.
+  fs.writeFileSync(cfg, '{ "mcpServers": { "other": {}, } }');
+  r = sb.run(['uninstall']);
+  expect(r.code === 0 && !/Claude Desktop \(/.test(r.out), r.out);
+});
+
+await test('setup --claude-desktop / --claude-code keeps the environment settings of an existing entry', () => {
+  const sb = sandbox();
+  const cfgDir = isMac ? path.join(sb.home, 'Library/Application Support/Claude') : path.join(sb.home, '.config/Claude');
+  const cfg = path.join(cfgDir, 'claude_desktop_config.json');
+  const env = { FOXWRIGHT_TRUSTED: '0', FOXWRIGHT_GIF_DIR: '/my gifs' };
+  fs.mkdirSync(cfgDir, { recursive: true });
+  fs.writeFileSync(cfg, JSON.stringify({ mcpServers: { foxwright: { command: '/gone/node', args: ['old'], env } } }));
+  let r = sb.run(['setup', '--claude-desktop']);
+  const e = JSON.parse(fs.readFileSync(cfg, 'utf8')).mcpServers.foxwright;
+  expect(JSON.stringify(e.env) === JSON.stringify(env) && e.command !== '/gone/node' && e.args[1] === 'mcp', JSON.stringify(e));
+  // Claude Code: setup removes the entry and adds it again, so it has to hand the settings over.
+  const log = path.join(sb.home, 'claude.log');
+  fs.writeFileSync(path.join(sb.bin, 'claude'), `#!/bin/sh\nfor a in "$@"; do printf '%s|' "$a"; done >> '${log}'\necho >> '${log}'\n`, { mode: 0o755 });
+  fs.writeFileSync(path.join(sb.home, '.claude.json'), JSON.stringify({ mcpServers: { foxwright: { type: 'stdio', command: '/gone/node', args: ['old'], env } } }));
+  r = sb.run(['setup', '--claude-code']);
+  const add = fs.readFileSync(log, 'utf8').split('\n').find(l => l.startsWith('mcp|add|'));
+  expect(add?.startsWith('mcp|add|--scope|user|foxwright|--env|FOXWRIGHT_TRUSTED=0|--env|FOXWRIGHT_GIF_DIR=/my gifs|--|'), `${add}\n${r.out}`);
+  // No entry yet: no options.
+  fs.rmSync(path.join(sb.home, '.claude.json'));
+  fs.rmSync(log);
+  sb.run(['setup', '--claude-code']);
+  expect(/^mcp\|add\|--scope\|user\|foxwright\|--\|/m.test(fs.readFileSync(log, 'utf8')), fs.readFileSync(log, 'utf8'));
+}, { skip: isWin && 'POSIX shell script as fake claude' });
+
+// ---------- Windows folders, tried here with the platform name changed ----------
+/** A sandbox whose runs believe they are on Windows: its folders, and a `reg` that knows every key. */
+function windowsSandbox() {
+  const sb = sandbox();
+  const local = path.join(sb.home, 'AppData/Local'), roaming = path.join(sb.home, 'AppData/Roaming');
+  fs.mkdirSync(local, { recursive: true });
+  fs.mkdirSync(roaming, { recursive: true });
+  fs.writeFileSync(path.join(sb.bin, 'reg'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+  const preload = path.join(sb.home, 'win32.mjs');
+  fs.writeFileSync(preload, "Object.defineProperty(process, 'platform', { value: 'win32' });\n");
+  const env = { APPDATA: roaming, LOCALAPPDATA: local, NODE_OPTIONS: `--import=${preload}` };
+  return { ...sb, local, roaming, run: (args, extra = {}) => sb.run(args, { ...env, ...extra }) };
+}
+const noFakeWindows = isWin && 'uses POSIX paths and scripts';
+
+await test('Windows: a packaged Claude Desktop\'s own copy of the settings file is set up, checked and cleaned as well', () => {
+  const sb = windowsSandbox();
+  const usual = path.join(sb.roaming, 'Claude/claude_desktop_config.json');
+  const own = path.join(sb.local, 'Packages/Claude_pzs8sxrjxfjjc/LocalCache/Roaming/Claude/claude_desktop_config.json');
+  const read = (f) => JSON.parse(fs.readFileSync(f, 'utf8'));
+  // The package is there but has no copy: Windows then hands the app the usual file. A copy made by
+  // setup would hide the servers in that one.
+  fs.mkdirSync(path.dirname(own), { recursive: true });
+  fs.mkdirSync(path.dirname(usual), { recursive: true });
+  fs.writeFileSync(usual, JSON.stringify({ mcpServers: { other: { command: 'x' } } }));
+  let r = sb.run(['setup', '--claude-desktop']);
+  expect(r.code === 0 && read(usual).mcpServers.foxwright && read(usual).mcpServers.other && !fs.existsSync(own), r.out);
+  expect(!/reads instead/.test(sb.run(['doctor']).out), 'nothing to warn about yet');
+  // The app wrote its own copy: that is the one it reads.
+  fs.writeFileSync(own, JSON.stringify({ mcpServers: { mine: { command: 'y' } }, preferences: { a: 1 } }));
+  r = sb.run(['doctor']);
+  expect(r.out.includes(`not in ${own}`) && /npx foxwright-firefox@latest setup --claude-desktop/.test(r.out), r.out);
+  r = sb.run(['setup', '--claude-desktop']);
+  expect(read(own).mcpServers.foxwright && read(own).mcpServers.mine && read(own).preferences.a === 1 && r.out.includes(own), r.out);
+  r = sb.run(['doctor']);
+  expect(!/reads instead/.test(r.out) && (r.out.match(/Claude Desktop starts Foxwright with/g) || []).length === 1, r.out);
+  r = sb.run(['uninstall']);
+  expect(!read(own).mcpServers.foxwright && read(own).mcpServers.mine && !read(usual).mcpServers.foxwright && read(usual).mcpServers.other, r.out);
+}, { skip: noFakeWindows });
+
+await test('Windows: the entry of an install under an old name goes, although its path has backslashes', () => {
+  const sb = windowsSandbox();
+  const cfg = path.join(sb.roaming, 'Claude/claude_desktop_config.json');
+  fs.mkdirSync(path.dirname(cfg), { recursive: true });
+  fs.writeFileSync(cfg, JSON.stringify({ mcpServers: { zenko: { command: 'node.exe', args: ['C:\\Users\\a\\.zenko\\app\\zenko.mjs', 'mcp'] } } }));
+  const r = sb.run(['setup']);
+  const servers = JSON.parse(fs.readFileSync(cfg, 'utf8')).mcpServers;
+  expect(!servers.zenko && servers.foxwright, r.out);
+}, { skip: noFakeWindows });
 
 await test('--help and unknown options change nothing', () => {
   const sb = sandbox();
