@@ -647,6 +647,20 @@ const KEYS: Record<string, [string, number]> = {
 };
 for (let i = 1; i <= 12; i++) KEYS['F' + i] = ['F' + i, 111 + i];
 
+// Punctuation on a US keyboard, unshifted and shifted: Firefox's own key codes (dom/webidl/KeyEvent.webidl),
+// where - = and ; differ from other browsers. Pages filter by them ("only digits and a dot").
+const SHIFTED = new Set<string>();
+for (const [chars, code, keyCode] of [
+  ['.>', 'Period', 190], [',<', 'Comma', 188], ['/?', 'Slash', 191], ['-_', 'Minus', 173], ['=+', 'Equal', 61], [';:', 'Semicolon', 59], [`'"`, 'Quote', 222],
+  ['[{', 'BracketLeft', 219], [']}', 'BracketRight', 221], ['\\|', 'Backslash', 220], ['`~', 'Backquote', 192],
+  ...[...')!@#$%^&*('].map((c, i) => [i + c, 'Digit' + i, 48 + i]),
+] as [string, string, number][]) {
+  if (!/\d/.test(chars[0]))
+    KEYS[chars[0]] = [code, keyCode];
+  KEYS[chars[1]] = [code, keyCode];
+  SHIFTED.add(chars[1]);
+}
+
 const KEY_ALIASES: Record<string, string> = {
   enter: 'Enter', return: 'Enter', tab: 'Tab', escape: 'Escape', esc: 'Escape', backspace: 'Backspace', delete: 'Delete', del: 'Delete',
   up: 'ArrowUp', down: 'ArrowDown', left: 'ArrowLeft', right: 'ArrowRight', arrowup: 'ArrowUp', arrowdown: 'ArrowDown', arrowleft: 'ArrowLeft', arrowright: 'ArrowRight',
@@ -686,7 +700,7 @@ function keyEvent(type: string, key: string, mods: Mods, repeat = false) {
   const charCode = type === 'keypress' && printable ? key.charCodeAt(0) : (type === 'keypress' && key === 'Enter' ? 13 : 0);
   const init: any = {
     key, code, bubbles: true, cancelable: true, composed: true, view: window, repeat,
-    ctrlKey: mods.ctrl, shiftKey: mods.shift, altKey: mods.alt, metaKey: mods.meta,
+    ctrlKey: mods.ctrl, shiftKey: mods.shift || SHIFTED.has(key), altKey: mods.alt, metaKey: mods.meta,
     keyCode: type === 'keypress' ? charCode : keyCode, charCode, which: type === 'keypress' ? charCode : keyCode,
   };
   return new KeyboardEvent(type, init);

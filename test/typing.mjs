@@ -185,4 +185,23 @@ await test('form_input: an empty value clears a searchable list instead of choos
   page.close();
 });
 
+await test('punctuation carries the key codes that "numbers only" filters look for', async () => {
+  const page = await fakePage('<input id=a data-box="0,0,80,20"><textarea id=t data-box="0,20,80,20"></textarea>');
+  // The widely copied jQuery filter: these control keys, "." and digits without Shift.
+  page.el('a').addEventListener('keydown', (e) => {
+    const k = e.keyCode;
+    if (![46, 8, 9, 27, 13, 110, 190].includes(k) && ((e.shiftKey || k < 48 || k > 57) && (k < 96 || k > 105)))
+      e.preventDefault();
+  });
+  page.focus('a');
+  await page.input.typeText({ text: '$19.99!' });
+  expect(page.shown('a') === '19.99', page.shown('a'));
+  const seen = {};
+  page.el('t').addEventListener('keydown', (e) => { seen[e.key] = `${e.code} ${e.keyCode}${e.shiftKey ? ' shift' : ''}`; });
+  page.focus('t');
+  await page.input.typeText({ text: `/?-=;'\\+(5` });
+  expect(JSON.stringify(seen) === JSON.stringify({ 5: 'Digit5 53', '/': 'Slash 191', '?': 'Slash 191 shift', '-': 'Minus 173', '=': 'Equal 61', ';': 'Semicolon 59', "'": 'Quote 222', '\\': 'Backslash 220', '+': 'Equal 61 shift', '(': 'Digit9 57 shift' }), JSON.stringify(seen));
+  expect(page.shown('t') === `/?-=;'\\+(5`, page.shown('t'));
+});
+
 finish();
