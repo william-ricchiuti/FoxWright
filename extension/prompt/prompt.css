@@ -1,4 +1,7 @@
-body.prompt { width: auto; min-height: 100vh; padding: 18px 20px; }
+body.prompt { width: auto; height: 100vh; padding: 18px 20px; display: flex; flex-direction: column; }
+/* The buttons are outside the part that scrolls, so they neither leave the window nor cover any of the question. */
+#ask { flex: 0 1 auto; min-height: 110px; overflow-y: auto; }
+.readonly, .actions, .note { flex: none; }
 body.prompt h1 { font-size: 17px; }
 .origin { margin: 6px 0 4px; }
 .origin code { font-size: 13.5px; font-weight: 700; background: var(--origin-bg); color: var(--red-ink); padding: 3px 7px; border-radius: 6px; word-break: break-all; }
@@ -10,11 +13,11 @@ body.prompt h1 { font-size: 17px; }
 .readonly input { margin: 2px 0 0; accent-color: var(--red); }
 #readonly-help { color: var(--ink-2); }
 /* Two columns: Deny next to the default answer, the longer-lasting answers below. */
-.actions { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 4px; }
+.actions { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 .actions button { padding: 8px 12px; }
 .actions button.primary { margin-left: 0; }
 #deny { color: var(--red-ink); }
 /* The longer-lasting answers are the exception: a quieter row under the main pair. */
 .actions #hour, .actions #always { padding: 5px 10px; font-size: 12.5px; font-weight: 500; background: transparent; color: var(--ink-2); }
-.note { margin-top: 10px; text-align: center; }
+.note { margin: 10px 0 0; text-align: center; }
 .actions button:disabled { opacity: .55; cursor: default; }

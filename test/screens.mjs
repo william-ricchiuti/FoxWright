@@ -148,4 +148,82 @@ await test('popup: an approval that appears while a ✕ has focus leaves focus o
   expect(rows(w).length === 3 && w.document.activeElement.title === 'Revoke https://n.test', w.document.activeElement.outerHTML);
 });
 
+// ---- the permission window ----
+const QUESTION = {
+  site: { type: 'site', origin: BANK, tabTitle: 'Bank' },
+  upgrade: { type: 'upgrade', origin: BANK },
+  upload: { type: 'upload', origin: BANK, files: ['a.pdf'] },
+  pair: { type: 'pair', origin: 'Firefox' },
+  action: { type: 'action', origin: BANK, element: { role: 'button', name: 'Send', reason: 'is named Send' }, summary: 'Sends it' },
+};
+async function ask(req, opts = {}) {
+  const sent = [];
+  const w = await openPage('prompt', async (m) => (m.kind === 'prompt-details' ? req : (sent.push(m), true)), { search: '?id=q1', ...opts });
+  const key = k => w.document.activeElement.dispatchEvent(new w.KeyboardEvent('keydown', { key: k, bubbles: true }));
+  return { w, sent, key, off: () => w.$('once').disabled && w.$('deny').disabled };
+}
+
+await test('permission window: typing when it appears answers nothing; the buttons work after a pause', async () => {
+  const { w, sent, key, off } = await ask(QUESTION.upgrade);
+  for (const k of 'dear sir ') { // about a second, as when the window appears in mid-sentence
+    key(k);
+    await sleep(110);
+  }
+  expect(off() && w.document.activeElement.id !== 'deny', 'Deny has focus while the person is still typing: the next Space or Enter presses it');
+  key('Escape');
+  await sleep(20);
+  expect(!sent.length && !w.wasClosed, 'Escape in mid-typing answered: ' + JSON.stringify(sent));
+  await sleep(900);
+  expect(!off() && w.document.activeElement.id === 'deny', 'the buttons did not start to work after the pause');
+  key('Escape');
+  await sleep(20);
+  expect(sent.length === 1 && sent[0].answer === 'deny' && w.wasClosed, 'Escape after the pause should deny: ' + JSON.stringify(sent));
+});
+
+await test('permission window: every answer is outside the part that scrolls, so none leaves the window or covers the question', async () => {
+  const { w } = await ask(QUESTION.site);
+  const css = id => w.getComputedStyle(w.$(id));
+  expect(/auto|scroll/.test(css('ask').overflowY), 'the question does not scroll by itself');
+  for (const id of ['title', 'origin', 'tabline', 'files', 'elname', 'summary'])
+    expect(w.$('ask').contains(w.$(id)), `#${id} is not in the part that scrolls`);
+  for (const id of ['readonly', 'deny', 'once', 'hour', 'always'])
+    expect(!w.$('ask').contains(w.$(id)), `#${id} scrolls away with the question`);
+  const body = w.getComputedStyle(w.document.body);
+  expect(body.display === 'flex' && body.height === '100vh', `the page is not held to the window's height (${body.display}, ${body.height})`);
+});
+
+await test('permission window: grows when the question doesn\'t fit, never past the screen, and waits again before the buttons work', async () => {
+  const grow = async (missing, availHeight) => {
+    const asked = [];
+    const { w, off } = await ask(QUESTION.action, {
+      api: { windows: { getCurrent: async () => ({ id: 9, height: 440, top: 200 }), update: async (id, o) => { asked.push([id, o.height]); } } },
+      before: (win) => {
+        Object.defineProperty(win.document.getElementById('ask'), 'scrollHeight', { value: missing });
+        Object.defineProperty(win.screen, 'availHeight', { value: availHeight });
+        Object.defineProperty(win.screen, 'availTop', { value: 0 });
+      },
+    });
+    return { w, off, asked: JSON.stringify(asked) };
+  };
+  expect((await grow(0, 1000)).asked === '[]', 'a question that fits resized the window');
+  expect((await grow(300, 700)).asked === '[[9,500]]', 'off the screen: ' + (await grow(300, 700)).asked);
+  const { w, off, asked } = await grow(60, 1000);
+  expect(asked === '[[9,500]]', 'asked for ' + asked);
+  await sleep(850);
+  expect(!off(), 'the buttons never started to work');
+  w.dispatchEvent(new w.Event('resize'));
+  expect(off(), 'the buttons moved and still work at once');
+  await sleep(850);
+  expect(!off(), 'the buttons stayed off after the resize');
+});
+
+await test('permission window: "Revoke sites" is said only where an answer lasts', async () => {
+  for (const [type, lasts] of [['site', true], ['upgrade', true], ['upload', false], ['pair', false], ['action', false]]) {
+    const { w } = await ask(QUESTION[type]);
+    expect(shown(w, w.$('revoke-help')) === lasts, `${type}: ${lasts ? 'missing' : 'shown'}`);
+    if (type === 'pair')
+      expect(/Several Firefox profiles or browsers are connected/.test(w.$('body').textContent), w.$('body').textContent);
+  }
+});
+
 finish();
