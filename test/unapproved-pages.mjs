@@ -86,6 +86,35 @@ await test('leaving an unapproved page that asks "Leave page?" names only its si
   expect(/did not leave https:\/\/bank\.test\. /.test(error) && !/SECRET|transfer/.test(error), error);
 });
 
+await test('a page that moves on to an unapproved sign-in site after loading: navigate says where the tab is, not "failed"', async () => {
+  const real = browser.scripting.executeScript;
+  ff.addTab(8, 'https://a.test/');
+  ff.onContent = async (id, m) => {
+    if (id === 8)
+      throw new Error('Could not establish connection. Receiving end does not exist.');
+    return answers(id, m);
+  };
+  const update = browser.tabs.update;
+  browser.tabs.update = async (id, o) => {
+    const at = { tabId: id, frameId: 0, url: o.url, timeStamp: Date.now() };
+    ff.go(id, o.url);
+    for (const e of ['beforeNavigate', 'committed', 'domLoaded', 'navCompleted'])
+      ff.events[e].fire(at);
+    return ff.tabs.get(id);
+  };
+  browser.scripting.executeScript = async (o) => {
+    if (o.target.tabId !== 8)
+      return real(o);
+    ff.go(8, 'https://login.test/start?state=SECRET');
+    throw new Error('Missing host permission for the tab');
+  };
+  const r = await ff.call('navigate', { tabId: 8, url: 'https://a.test/app' });
+  browser.scripting.executeScript = real;
+  browser.tabs.update = update;
+  ff.onContent = answers;
+  expect(!r.error && /ended up on https:\/\/login\.test /.test(r.text) && !/SECRET/.test(r.text), r.error || r.text);
+});
+
 // ---------- sites approved for reading only ----------
 
 const windowSays = async w => (await ff.events.message.fire({ kind: 'prompt-details', id: ff.windowText(w).get('id') }, { url: w.url, id: 'foxwright-test' })[0]);

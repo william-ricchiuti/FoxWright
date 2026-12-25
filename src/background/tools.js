@@ -1368,8 +1368,9 @@ export const tools = {
     const all = await groupTabs();
     const ctx = all.length > 1 ? `\nTabs in group: ${all.map(t => t.id).join(', ')}` : '';
     const o = originOf(done.url);
+    const endedUp = site => `${prefix}Tab ${tab.id} ended up on ${site} (redirect or history), which the user hasn't approved yet. The next tool call on this tab will ask them.${ctx}`;
     if (o && !isAllowed(o, tab.id))
-      return text(`${prefix}Tab ${tab.id} ended up on ${o} (redirect or history), which the user hasn't approved yet. The next tool call on this tab will ask them.${ctx}`);
+      return text(endedUp(o));
     // Firefox error pages ("Problem loading page", certificate warnings) keep the requested URL.
     if (o) {
       try {
@@ -1377,6 +1378,10 @@ export const tools = {
       } catch (e) {
         if (/built-in PDF viewer/.test(String(e?.message)))
           return text(`${prefix}Navigated tab ${tab.id} to ${done.url}\nTitle: ${done.title || '(none)'}\nThe tab shows a PDF in Firefox's PDF viewer. Read it with get_page_text (it supports query and offset); the other page tools don't work in the viewer.${ctx}`);
+        // The page may have moved on by itself meanwhile, often to a sign-in page on another site.
+        const at = originOf((await browser.tabs.get(tab.id).catch(() => null))?.url);
+        if (at && !isAllowed(at, tab.id))
+          return text(endedUp(at));
         throw new Error(`${prefix}Navigation to ${done.url} failed: ${String(e.message).replace(/^Tab \d+ is showing/, 'Firefox is showing')}`);
       }
     }
