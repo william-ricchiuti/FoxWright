@@ -90,6 +90,25 @@ await test('over 300 characters the text goes in as one piece without Enter, and
   }
 });
 
+await test('a text is counted as it is typed: \\r\\n line breaks cannot push it over 300 and past "Ask before"', async () => {
+  // 302 characters as sent, 296 as typed: it goes in key by key, and Enter is pressed for each break.
+  const text = 'y'.repeat(290) + '\r\n'.repeat(6);
+  const page = await fakePage(`<textarea id=f ${BOX}></textarea>`), sent = [];
+  sendOnEnter(page, sent);
+  page.focus('f');
+  expect(!page.input.typedAsOnePiece(page.el('f'), text), 'the check must not call this one piece: typeText presses Enter');
+  let checked = 0;
+  const { notes } = await page.input.typeText({ text }, () => { checked++; });
+  expect(checked === 1 && sent.length === 6 && !/one piece/.test(notes.join()), JSON.stringify([checked, sent.length, notes]));
+  // And the other way round: over 300 as typed is one piece for both, with no Enter.
+  const long = 'y'.repeat(299) + '\r\n' + 'y';
+  expect(page.input.typedAsOnePiece(page.el('f'), long), '301 characters as typed is one piece');
+  sent.length = 0;
+  const r = await page.input.typeText({ text: long });
+  expect(!sent.length && /Enter was not pressed/.test(r.notes.join()), JSON.stringify([sent.length, r.notes]));
+  page.close();
+});
+
 await test('form_input writes several lines into a chat box without sending', async () => {
   for (const [label, enters] of [['Message #general', 0], ['Document', 2]]) {
     const page = await fakePage(`<div id=f contenteditable=true tabindex=0 aria-label="${label}" ${BOX}></div>`), el = page.el('f');

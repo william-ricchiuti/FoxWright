@@ -161,7 +161,7 @@ function guardFocused(a: any, kind: 'key' | 'type'): any {
   const el = input.deepActiveElement();
   if (isFrameEl(el))
     return null;
-  const text = kind === 'type' && input.typedAsOnePiece(el, String(a.text ?? '')) ? '' : a.text; // presses no Enter
+  const text = kind === 'type' && input.typedAsOnePiece(el, a.text) ? '' : a.text; // presses no Enter
   const c = kind === 'key' ? keysConsequence(a.text, a.repeat, el, hereOrigin()) : typeConsequence(text, el, hereOrigin());
   return c && !sameConsequence(c, a.approved) ? { needsConfirm: c } : null;
 }

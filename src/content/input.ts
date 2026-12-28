@@ -1104,8 +1104,14 @@ function graphemes(text: string): string[] {
 const FOCUS_WAIT_MS = 1500;
 const FOCUS_WAIT_RECENT_MS = 5000;
 
-/** Simulated typing puts a longer text into a field as one piece, without Enter for its line breaks. */
-export const typedAsOnePiece = (el: Element | null, text: string) => text.length > 300 && isEditable(el);
+/** The text as it is typed: every kind of line break is one Enter. */
+export const typedText = (text: unknown) => String(text ?? '').replace(/\r\n?/g, '\n');
+
+/** Simulated typing puts a longer text into a field as one piece, without Enter for its line breaks.
+ *  Counted as typed, so the "Ask before" check and typeText always agree on which way a text goes in:
+ *  counted raw, a text with \r\n line breaks could look longer here than to typeText, which then
+ *  pressed Enter for each of them without the question. */
+export const typedAsOnePiece = (el: Element | null, text: string) => typedText(text).length > 300 && isEditable(el);
 
 /** `check` looks at the element the text will go to, once focus has settled, and may stop the typing. */
 export async function typeText(args: { text: string }, check?: () => any): Promise<any> {
@@ -1113,7 +1119,7 @@ export async function typeText(args: { text: string }, check?: () => any): Promi
   if (fwd)
     return fwd;
   let target = deepActiveElement();
-  const text = args.text.replace(/\r\n?/g, '\n');
+  const text = typedText(args.text);
   const notes: string[] = [];
   if (!(target && isEditable(target)) && Date.now() - lastUiAction() < FOCUS_WAIT_RECENT_MS) {
     // Typing right after a click that opens a search dialog or similar: its field may get focus a
