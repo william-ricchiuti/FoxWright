@@ -1026,11 +1026,12 @@ class Font {
     this.ucs2 = false;
   }
 
-  /** Call fn(code, byteLength) for each character code in a string's bytes. */
-  eachCode(bytes, fn) {
+  /** Call fn(code, byteLength) for each character code that starts in bytes[from..until). Returns where the next one starts. */
+  eachCode(bytes, fn, from = 0, until = bytes.length) {
     const spaces = this.toUni?.spaces;
     const bySpace = !!(spaces && spaces.length);
-    for (let i = 0; i < bytes.length;) {
+    let i = from;
+    while (i < bytes.length && i < until) {
       let len = this.twoByte ? 2 : 1;
       if (bySpace) {
         len = 0;
@@ -1056,6 +1057,7 @@ class Font {
       fn(code, len);
       i += len;
     }
+    return i;
   }
 
   /** Text for one code, or null if it can't be decoded. */
@@ -1261,14 +1263,16 @@ async function runContent(doc, data, resources, ctm, sink, fontCache, depth, lim
   const fontsDict = doc.get(resources.Font) || {};
   const xobjs = doc.get(resources.XObject) || {};
 
+  // Show a string. A very long one goes on in pieces, with pauses for the rest of the extension:
+  // then this returns a promise to wait for.
   const show = (str) => {
     if (!(str instanceof PStr) || !font)
-      return;
+      return undefined;
     const trm = () => mul([size * th, 0, 0, size, 0, rise], mul(tm, ctm)); // text rendering matrix
     const m = trm();
     const scaled = Math.hypot(m[2], m[3]);
     sink.place(m[4], m[5], scaled);
-    font.eachCode(str.bytes, (code, len) => {
+    const one = (code, len) => {
       budget.tick();
       const t = font.text(code, len);
       sink.glyphs++;
@@ -1281,9 +1285,22 @@ async function runContent(doc, data, resources, ctm, sink, fontCache, depth, lim
       const w = font.width(code);
       const tx = (w * size + cs + (len === 1 && code === 32 ? ws : 0)) * th;
       tm = [tm[0], tm[1], tm[2], tm[3], tm[4] + tx * tm[0], tm[5] + tx * tm[1]];
-    });
-    const end = trm();
-    sink.last = { x: end[4], y: end[5], size: scaled };
+    };
+    const done = () => {
+      const end = trm();
+      sink.last = { x: end[4], y: end[5], size: scaled };
+    };
+    const PIECE = 0x8000;
+    let i = font.eachCode(str.bytes, one, 0, PIECE);
+    if (i >= str.bytes.length)
+      return done();
+    return (async () => {
+      while (i < str.bytes.length) {
+        await budget.breathe();
+        i = font.eachCode(str.bytes, one, i, i + PIECE);
+      }
+      done();
+    })();
   };
   const nextLine = (tx, ty) => {
     lm = mul([1, 0, 0, 1, tx, ty], lm);
@@ -1326,16 +1343,16 @@ async function runContent(doc, data, resources, ctm, sink, fontCache, depth, lim
       case 'Tw': ws = num(a[0]); break;
       case 'Tz': th = num(a[0], 100) / 100; break;
       case 'Ts': rise = num(a[0]); break;
-      case 'Tj': show(a[0]); break;
-      case "'": nextLine(0, -leading); show(a[0]); break;
-      case '"': ws = num(a[0]); cs = num(a[1]); nextLine(0, -leading); show(a[2]); break;
+      case 'Tj': await show(a[0]); break;
+      case "'": nextLine(0, -leading); await show(a[0]); break;
+      case '"': ws = num(a[0]); cs = num(a[1]); nextLine(0, -leading); await show(a[2]); break;
       case 'TJ': {
         for (const item of Array.isArray(a[0]) ? a[0] : []) {
           if (typeof item === 'number') {
             const tx = -item / 1000 * size * th;
             tm = [tm[0], tm[1], tm[2], tm[3], tm[4] + tx * tm[0], tm[5] + tx * tm[1]];
           } else {
-            show(item);
+            await show(item);
           }
         }
         break;

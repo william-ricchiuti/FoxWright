@@ -63,6 +63,10 @@ jobs:
           npm pack --ignore-scripts --pack-destination out ./host
           awk -v v="$VERSION" '$0 ~ "^## "v" " {on=1; next} on && /^## / {exit} on' CHANGELOG.md > out/release-notes.md
           node scripts/amo-metadata.mjs "$VERSION" out/amo-metadata.json
+      - name: Types and offline suites (no browser needed)
+        run: |
+          npm run typecheck
+          node test/run-suites.mjs offline
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release

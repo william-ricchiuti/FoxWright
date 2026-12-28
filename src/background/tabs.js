@@ -601,8 +601,15 @@ export function frameIdFromPrefix(tabId, prefix) {
 
 browser.tabs.onRemoved.addListener((tabId) => frameAliases.delete(tabId));
 
-function withTimeout(p, ms, what) {
-  return Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error(`${what} timed out after ${Math.round(ms / 1000)}s`)), ms))]);
+/** Send a message to a frame's content script; `late` (a function) makes the error when it takes too long. */
+async function sendWithin(tabId, frameId, msg, ms, late = () => new Error(`${msg.cmd} timed out after ${Math.round(ms / 1000)}s`)) {
+  let timer;
+  const timeout = new Promise((_, rej) => { timer = setTimeout(() => rej(late()), ms); });
+  try {
+    return await Promise.race([browser.tabs.sendMessage(tabId, msg, { frameId }), timeout]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 // Tabs the agent acted in recently: a page that loads right after an agent action (a click that
@@ -692,7 +699,7 @@ async function probeDocType(tab) {
 
 export async function ensureContent(tabId, frameId = 0) {
   try {
-    const r = await withTimeout(browser.tabs.sendMessage(tabId, { foxwright: true, cmd: 'ping', prefix: framePrefix(tabId, frameId) }, { frameId }), 1500, 'ping');
+    const r = await sendWithin(tabId, frameId, { foxwright: true, cmd: 'ping', prefix: framePrefix(tabId, frameId) }, 1500);
     if (r && r.ok)
       return;
   } catch { /* not injected yet */ }
@@ -718,6 +725,19 @@ export async function ensureContent(tabId, frameId = 0) {
     }
     throw e;
   }
+}
+
+// Commands that go on step by step in the page: when Foxwright gives up waiting, they must stop too.
+const STEPWISE = new Set(['type', 'key', 'drag', 'formInput']);
+
+/** Send a command to the page. One that takes too long is told to stop, and the error says it began. */
+function deliver(tabId, frameId, msg, ms) {
+  if (!STEPWISE.has(msg.cmd))
+    return sendWithin(tabId, frameId, msg, ms);
+  return sendWithin(tabId, frameId, msg, ms, () => {
+    browser.tabs.sendMessage(tabId, { foxwright: true, cmd: 'cancel' }, { frameId }).catch(() => {});
+    return new Error(`The page took longer than ${Math.round(ms / 1000)} s for this action (${msg.cmd}), so Foxwright stopped it. Part of it may have been done: check the page (read_page or a screenshot) before you continue, and don't simply repeat it.`);
+  });
 }
 
 export async function sendContent(tabId, frameId, cmd, args = {}, timeoutMs = 30000, hops = 0) {
@@ -748,12 +768,12 @@ export async function sendContent(tabId, frameId, cmd, args = {}, timeoutMs = 30
   const msg = { foxwright: true, cmd, args, prefix, expectOrigin };
   let r;
   try {
-    r = await withTimeout(browser.tabs.sendMessage(tabId, msg, { frameId }), timeoutMs, cmd);
+    r = await deliver(tabId, frameId, msg, timeoutMs);
   } catch (e) {
     const m = String(e?.message || e);
     if (/Receiving end does not exist|Could not establish connection/i.test(m)) {
       await ensureContent(tabId, frameId);
-      r = await withTimeout(browser.tabs.sendMessage(tabId, msg, { frameId }), timeoutMs, cmd);
+      r = await deliver(tabId, frameId, msg, timeoutMs);
     } else {
       throw e;
     }

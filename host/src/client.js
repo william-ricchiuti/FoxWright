@@ -2,6 +2,7 @@
 import net from 'node:net';
 import { socketPath } from './paths.js';
 import { socketFor } from './browsers.js';
+import { lineSplitter } from './lines.js';
 import { AUTH_VERSION, OLD_HELPER_MSG, MAX_LINE, MAX_HANDSHAKE, readToken, tokenPath, nonce, proof, sameMac, b64, SecureChannel } from './auth.js';
 
 // The AI client stopped waiting for a tool call (notifications/cancelled, or its own timeout).
@@ -51,7 +52,7 @@ export class HelperClient {
     }
     this.connecting = new Promise((resolve, reject) => {
       const s = net.connect(target);
-      let buf = '';
+      const lines = lineSplitter();
       let chan = null; // set once the helper has proved it knows the key (see auth.js)
       let ns = null, nc = null, key = null;
       let settled = false, opened = false;
@@ -112,25 +113,19 @@ export class HelperClient {
         ready();
       };
       s.on('data', (d) => {
-        buf += d;
         // Nothing legitimate is this long: don't let whatever is on the other end fill memory.
-        if (buf.length > (chan ? MAX_LINE : MAX_HANDSHAKE)) {
-          buf = '';
+        if (lines.length + d.length > (chan ? MAX_LINE : MAX_HANDSHAKE)) {
+          lines.clear();
           if (!chan)
             handshakeFailed(`Something other than the Foxwright helper answered on ${target}. Not sending anything to it. ${OLD_HELPER_MSG}`);
           s.destroy();
           return;
         }
-        let nl;
-        while ((nl = buf.indexOf('\n')) >= 0) {
-          const line = buf.slice(0, nl);
-          buf = buf.slice(nl + 1);
-          if (!line.trim())
-            continue;
+        lines.push(d, (line) => {
           if (!chan) {
             if (!settled)
               handshake(line);
-            continue;
+            return true;
           }
           let msg;
           try {
@@ -138,11 +133,11 @@ export class HelperClient {
           } catch {
             // Tampered, replayed or garbled: this connection can't be trusted any more.
             s.destroy();
-            return;
+            return false;
           }
           if (msg.type === 'event') {
             for (const fn of this.listeners) fn(msg);
-            continue;
+            return true;
           }
           const p = this.pending.get(msg.id);
           if (p) {
@@ -156,7 +151,8 @@ export class HelperClient {
             else
               p.resolve(msg.type === 'response' ? msg.result : msg);
           }
-        }
+          return true;
+        });
       });
       const fail = (err) => {
         clearTimeout(timer);

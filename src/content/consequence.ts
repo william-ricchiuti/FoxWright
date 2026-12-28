@@ -135,7 +135,7 @@ function textEntry(el: Element): 'line' | 'area' | null {
 }
 
 /** Does this multi-line box look like one where Enter sends (a chat, comment or prompt box)? */
-function looksLikeComposer(el: Element): boolean {
+export function looksLikeComposer(el: Element): boolean {
   const hint = (el.getAttribute('enterkeyhint') || '').toLowerCase();
   if (['send', 'go', 'search', 'done'].includes(hint))
     return true;
@@ -236,9 +236,11 @@ export function keysConsequence(text: string, repeat: number, focused: Element |
   return null;
 }
 
-/** For typed text: a line break works like Enter in the focused field. */
+/** For typed text: a line break works like Enter in the focused field, and a space presses a focused button. */
 export function typeConsequence(text: string, focused: Element | null, origin: string): Consequence | null {
-  return /[\r\n]/.test(String(text || '')) ? enterConsequence(focused, origin, 'Enter') : null;
+  const t = String(text || '');
+  return (/[\r\n]/.test(t) ? enterConsequence(focused, origin, 'Enter') : null)
+    || (focused && t.includes(' ') && !textEntry(focused) ? enterConsequence(focused, origin, ' ') : null);
 }
 
 /** Choosing `value` from a custom list (form_input on a combobox) presses an option named that. */

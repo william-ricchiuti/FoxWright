@@ -81,7 +81,7 @@ The full build (with `javascript_tool`) is not listed on AMO; AMO-SUBMISSION.md 
 
 ## Verifying a release
 
-The release workflow attests every released file with [build provenance](https://docs.github.com/actions/how-tos/secure-your-work/use-artifact-attestations) (Sigstore), and npm adds [provenance](https://docs.npmjs.com/generating-provenance-statements) to the published package. To check that a file was built by this repository's release workflow from tag `vX.Y.Z`:
+The release workflow attests every released file with [build provenance](https://docs.github.com/actions/how-tos/secure-your-work/use-artifact-attestations) (Sigstore), and once trusted publishing is set up (above), npm adds [provenance](https://docs.npmjs.com/generating-provenance-statements) to the published package; the versions up to 0.9.1 don't have it. To check that a file was built by this repository's release workflow from tag `vX.Y.Z`:
 
 ```sh
 verify() {

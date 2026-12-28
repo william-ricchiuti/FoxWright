@@ -14,6 +14,7 @@ import { connectedBrowsers } from './browsers.js';
 import { siteOfUrl, INHERITS } from './sites.js';
 import { Bidi } from './bidi.js';
 import { startRecording, stopRecording, clearRecording, isRecording, addFrame, exportGif, frameCount } from './gif.js';
+import { SECRET_DIRS, holdsPrivateKey, isKeynote, isSecretPath } from './secret-files.js';
 import { adaptToExtension, explainOldExtensionError, describeVersionMismatch } from './compat.js';
 
 const VERSION = typeof __FOXWRIGHT_VERSION__ !== 'undefined' ? __FOXWRIGHT_VERSION__ : '0.0.0';
@@ -171,8 +172,9 @@ async function defaultTab() {
 }
 
 function noteTab(tool, args, r) {
-  const t = r?.content?.find?.(c => c.type === 'text')?.text || '';
-  const m = /(?:Created tab|Navigated tab|Using tab) (\d+)/.exec(t);
+  // Only Foxwright's own words name a new tab: a page's text can say "Using tab 7" too.
+  const m = tool === 'tabs_create_mcp' && !r?.isError
+    && (r?.content || []).map(c => /^Created tab (\d+) in the Foxwright group/.exec(c.text || '')).find(Boolean);
   if (m)
     lastTab = Number(m[1]);
   else if (typeof args?.tabId === 'number' && !r?.isError && tool !== 'tabs_close_mcp')
@@ -345,6 +347,9 @@ async function trustedComputer(a) {
 async function trustedComputerInner(a, st) {
   if (a.action === 'key' && ZOOM_KEYS.test(String(a.text || '').trim()))
     throw Object.assign(new Error('Page zoom shortcuts are not supported; use the zoom action to magnify a region instead.'), { fromHelper: true });
+  // WebDriver gives these characters a meaning (U+E007 is Enter): what looks like odd text would press keys.
+  if ((a.action === 'type' || a.action === 'key') && /[\uE000-\uE05D]/.test(String(a.text ?? '')))
+    throw Object.assign(new Error('The text has private-use characters (U+E000 to U+E05D), which Firefox would take as key presses such as Enter. Nothing was typed. Leave them out, and use the key action for keys.'), { fromHelper: true });
   const top = await bidi.contextFor(a.tabId, helper, 0);
   // The extension refuses _point/_focus while paused, so only a Stop pressed from here on matters.
   const pausesAtStart = pauseCount;
@@ -365,7 +370,7 @@ async function trustedComputerInner(a, st) {
   // Resolve where the action lands: frame-local CSS pixels + the frame's BiDi context
   // (Firefox routes BiDi pointer input into out-of-process iframes only via their own context).
   const locate = async (key = 'coordinate') => {
-    const p = (await helper.call('_point', { tabId: a.tabId, ref: key === 'coordinate' ? a.ref : undefined, coordinate: a[key], action: a.action, action_summary: a.action_summary }))?.data;
+    const p = (await helper.call('_point', { tabId: a.tabId, ref: key === 'coordinate' ? a.ref : undefined, coordinate: a[key], action: a.action, action_summary: a.action_summary, drag_to: key === 'start_coordinate' ? a.coordinate : undefined }))?.data;
     if (!p)
       return null;
     p.context = p.frameId ? await bidi.contextFor(a.tabId, helper, p.frameId) : top;
@@ -718,6 +723,7 @@ export async function runMcp() {
   };
 
   server.registerTool('list_connected_browsers', {
+    annotations: { readOnlyHint: true },
     description: 'List the Firefox browsers (profiles) connected to Foxwright right now, with their deviceId and name. Foxwright uses the first one connected unless you pick another with select_browser. Use this when the user wants a specific browser (e.g. their work profile).',
     inputSchema: {},
   }, async () => {
@@ -785,6 +791,7 @@ export async function runMcp() {
   });
 
   server.registerTool('read_page', {
+    annotations: { readOnlyHint: true },
     description: 'Get an accessibility outline of the page (roles, names, states, values) in YAML. Interactive elements carry refs like [ref=e12] that other tools accept. Much cheaper than a screenshot for understanding a page. Includes same-page iframes. Output is truncated at max_chars on a line boundary. After changing the page, repeat read_page with diff: true and the same tabId, filter, depth, ref_id, and visible_only as your initial read to get only changed lines. Refs stay valid.',
     inputSchema: {
       tabId,
@@ -800,6 +807,7 @@ export async function runMcp() {
   }, async (a) => call('read_page', a, a.wait_for ? 165000 : undefined));
 
   server.registerTool('find', {
+    annotations: { readOnlyHint: true },
     description: 'Find elements matching a short description (e.g. "search box", "add to cart button", "link to pricing"). Matches words against accessible names, roles, placeholders and link URLs. Returns up to 20 elements with refs and screenshot coordinates; also says when a match is inside a collapsed section that must be expanded first. With wait_for it first waits for something to appear (e.g. a dialog that opens after a click).',
     inputSchema: {
       query: z.string().optional().describe('What to look for.'),
@@ -835,7 +843,7 @@ export async function runMcp() {
 Actions:
 * screenshot: capture the visible viewport. Coordinates for other actions use this image's pixel grid.
 * left_click / right_click / double_click / triple_click / hover: at coordinate [x, y] or on ref. Optional modifiers like "ctrl", "shift", "cmd+shift".
-* type: type text into the focused element (click the field first).
+* type: type text into the focused element (click the field first). A line break presses Enter, which sends in a chat box; to fill in several lines, use form_input. (With simulated input, text over 300 characters goes in as one piece, without Enter.)
 * key: press keys, space-separated, e.g. "Enter", "Tab Tab", "ctrl+a Backspace", "cmd+Enter". Use repeat to press many times.
 * scroll: scroll at coordinate (or ref) in scroll_direction by scroll_amount wheel ticks (default 3).
 * scroll_to: scroll ref into view.
@@ -887,6 +895,7 @@ Actions:
   });
 
   server.registerTool('get_page_text', {
+    annotations: { readOnlyHint: true },
     description: 'Return the readable text of the page, preferring the main article/content area. Long pages come in pages of max_chars (default 20000); pass query to get only the passages about something (e.g. "conservation status"), which is much cheaper than reading everything. Also reads PDFs open in Firefox\'s PDF viewer (text PDFs; not scans or encrypted ones) and plain-text pages.',
     inputSchema: {
       tabId,
@@ -915,7 +924,7 @@ Actions:
     },
   }, async (a) => call('handle_dialog', a));
 
-  server.registerTool('read_console_messages', {
+  server.registerTool('read_console_messages', { // (no readOnlyHint: `clear` empties the list)
     description: 'Read console output (log/info/warn/error/debug) and uncaught exceptions from a Foxwright tab. Capture starts when the tab joins the Foxwright group; reload to capture a page\'s startup logs. Provide a pattern to keep the output small.',
     inputSchema: {
       tabId,
@@ -926,7 +935,7 @@ Actions:
     },
   }, async (a) => call('read_console_messages', a));
 
-  server.registerTool('read_network_requests', {
+  server.registerTool('read_network_requests', { // (no readOnlyHint: `clear` empties the list)
     description: 'List HTTP requests (method, status, type, URL) made by a Foxwright tab. Cleared when the tab navigates to a different site.',
     inputSchema: {
       tabId,
@@ -942,7 +951,7 @@ Actions:
   }, async (a) => call('resize_window', a));
 
   server.registerTool('file_upload', {
-    description: 'Attach local files to a file input (or drop them on a drop zone) without opening the file picker. Give absolute file paths on this computer. The user confirms every upload in a Foxwright window; key/credential files are always refused.',
+    description: 'Attach local files to a file input (or drop them on a drop zone) without opening the file picker. Give absolute file paths on this computer. The user confirms every upload in a Foxwright window; known key and credential files are refused.',
     inputSchema: {
       paths: jsonish(z.union([z.array(z.string()), z.string()])).optional().describe('Absolute paths of files to upload.'),
       ref: z.string().optional().describe('Ref of the file input or drop zone.'),
@@ -964,10 +973,10 @@ Actions:
         a.tabId = await defaultTab();
       for (const p of list) {
         const abs = await fs.realpath(path.resolve(p));
-        if (isSecretPath(abs))
-          throw new Error(`Refusing to upload ${abs}: it looks like a credential or key file. If the user really wants this, they should attach it themselves.`);
         // Check type and size before reading: /dev/zero, a FIFO or a huge file would hang or exhaust memory.
         const st = await fs.stat(abs);
+        if (isSecretPath(abs) ? !(st.isFile() && await isKeynote(abs)) : st.isFile() && await holdsPrivateKey(abs))
+          throw new Error(`Refusing to upload ${abs}: it looks like a credential or key file. If the user really wants this, they should attach it themselves.`);
         if (await isHardLinkToSecret(st))
           throw new Error(`Refusing to upload ${abs}: it looks like a credential or key file (it is a second name for a file in one of your private folders). If the user really wants this, they should attach it themselves.`);
         if (!st.isFile())
@@ -1156,10 +1165,11 @@ Actions:
       out.push(`${i + 1}. ${tool}${args.action ? ` ${args.action}` : ''}: ${r.isError ? 'ERROR ' : ''}${txt}`);
       if (r.isError) {
         out.push(`Stopped after step ${i + 1} of ${actions.length}.`);
-        return { content: [{ type: 'text', text: out.join('\n') }], isError: true };
+        return { content: out.map(text => ({ type: 'text', text })), isError: true };
       }
     }
-    const content = [{ type: 'text', text: out.join('\n') }];
+    // One block per step: a page's text in one step can't pass for the result of the next.
+    const content = out.map(text => ({ type: 'text', text }));
     if (image)
       content.push(image);
     return { content };
@@ -1209,7 +1219,6 @@ Actions:
   helper.connect().then(() => bidi.available()).catch(() => {});
 }
 
-// Never upload obvious secrets, even if asked (a prompt-injected agent might try).
 // ---------- uploads: what the user approves is exactly what is attached ----------
 const MAX_UPLOAD_FILES = 20;
 const UPLOAD_NEEDS_NEW_EXTENSION = 'Uploads need the Foxwright extension 0.9 or newer, which checks that the files attached are exactly the ones the user approved. Firefox installs extension updates from addons.mozilla.org by itself; ask the user to check for add-on updates in about:addons. Nothing was uploaded.';
@@ -1228,44 +1237,6 @@ async function readSame(c, approved = false) {
   if (buf.length !== c.st.size)
     throw new Error(`${c.abs} changed while it was being read. Nothing was uploaded; call file_upload again.`);
   return buf;
-}
-
-const SECRET_DIRS = [
-  '.ssh', '.gnupg', '.aws', '.azure', '.kube', '.docker', '.foxwright', '.password-store', '1password', 'keychains',
-  '.config/gcloud', '.config/gh', '.config/op', '.config/rclone', '.local/share/keyrings', '.terraform.d', '.ssh2',
-  '.thunderbird', 'application support/thunderbird', 'microsoft/credentials', 'microsoft/protect',
-  // Claude Code / Claude Desktop settings and credentials
-  '.claude', '.config/claude', 'application support/claude', 'appdata/roaming/claude',
-  // browser profiles: saved logins, cookies, session tokens
-  '.mozilla/firefox', 'application support/firefox', 'appdata/roaming/mozilla', 'snap/firefox', '.var/app/org.mozilla.firefox',
-  '.librewolf', 'application support/librewolf', '.waterfox', '.config/librewolf', '.floorp', '.config/floorp', 'application support/floorp',
-  '.zen', '.config/zen', 'application support/zen', 'appdata/roaming/zen', 'appdata/roaming/floorp', 'appdata/roaming/librewolf',
-  // other AI tools' sign-ins and tokens
-  '.codex', '.gemini', '.config/opencode', '.local/share/opencode', 'application support/opencode',
-  // cryptocurrency wallets
-  '.bitcoin', '.electrum', '.ethereum', 'application support/bitcoin', 'appdata/roaming/bitcoin',
-  'google/chrome', '.config/google-chrome', '.config/chromium', 'bravesoftware', 'microsoft/edge', '.config/microsoft-edge',
-  'system32/config', // Windows password hives
-];
-const SECRET_FILES = new RegExp('(^|[\\\\/])(' + [
-  'id_(rsa|dsa|ecdsa|ed25519)[^\\\\/]*', '\\.pgpass', '\\.vault-token', '\\.my\\.cnf', '\\.s3cfg', '\\.boto', 'rclone\\.conf', 'credentials\\.(toml|tfrc\\.json)',
-  '\\.env(\\..*)?', '\\.netrc', '\\.npmrc', '\\.pypirc', '\\.git-credentials',
-  'credentials(\\.json)?', '.*\\.(pem|key|p12|pfx|kdbx|keychain-db|ovpn)',
-  'logins\\.json', 'key[34]\\.db', 'cookies\\.sqlite', 'login data', // browser secret stores, wherever they are
-  '\\.(bash|zsh|sh|python|node_repl|psql|mysql)_history', '\\.histfile', 'fish_history',
-  'shadow', 'gshadow', 'master\\.passwd', // Unix password databases
-  '.*\\.tfstate(\\.backup)?', 'wallet\\.dat', 'auth-token', 'auth\\.json', 'oauth_creds\\.json', // Terraform state, wallets, Foxwright's own key and other tools' tokens wherever they are
-].join('|') + ')$', 'i');
-
-// Case-insensitive filesystems (macOS, Windows) make ".SSH" the same folder as ".ssh".
-function isSecretPath(abs) {
-  const parts = abs.toLowerCase().split(/[\\/]/);
-  const hit = SECRET_DIRS.some(d => {
-    const segs = d.split('/');
-    return parts.some((_, i) => segs.every((sg, j) => parts[i + j] === sg));
-  });
-  // /proc and /sys expose live secrets (e.g. /proc/self/environ holds this process's API keys).
-  return hit || SECRET_FILES.test(abs) || /^\/(proc|sys)\//.test(abs);
 }
 
 /**

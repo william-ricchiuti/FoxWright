@@ -27,7 +27,7 @@ Foxwright connects an AI app that runs on your own computer (Claude Desktop, Cla
 - Optional: ask before every form submission and every button like Send, Pay or Delete.
 - Stop it at any time with the Stop button on the page, the toolbar button, or Alt+Shift+K. Stopping interrupts work in progress.
 - See what it did: the page shows the agent's description of each action, and the Activity page lists its actions and your answers. The log stays on your computer and never contains what was typed.
-- Password fields are never shown to the agent, and passwords are greyed out in screenshots, even after a page's "Show password" button. File uploads need your OK every time, and key or credential files are always refused.
+- Password fields are never shown to the agent, and passwords are greyed out in screenshots, even after a page's "Show password" button. File uploads need your OK every time, and files Foxwright recognises as keys or credentials are refused.
 
 **How it works**
 

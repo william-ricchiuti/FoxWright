@@ -1,6 +1,6 @@
 # Foxwright privacy policy
 
-_Last updated: 2026-11-13 (0.7.0)_
+_Last updated: 2026-12-14 (0.9.0)_
 
 Foxwright has no servers and collects nothing for its developer. There is no analytics, no telemetry and no remote logging.
 
@@ -26,7 +26,7 @@ It sends that content to the Foxwright helper program on your own computer (thro
 - In `~/.foxwright/` on your computer: the helper and its local log file. The log records connection events, not page content. `~/.foxwright/browsers/` lists the Firefox profiles connected right now (a random ID, the name you gave each one in the popup, and the helper's process ID); each entry is removed when that Firefox closes.
 - GIF recordings: only when the agent uses `gif_creator` and exports one. The GIF is saved to your Downloads folder (or `FOXWRIGHT_GIF_DIR`) and goes nowhere else.
 
-**File uploads.** Files are read from your disk only when an agent asks to upload them. Before the Foxwright window asks you, the Foxwright program on your computer reads each file to compute a fingerprint (a SHA-256 hash), so that exactly the files you approve are attached; the contents stay on your computer and nothing is sent to Firefox or the website until you confirm. At most 20 files are uploaded at a time, and the window lists every one. The file is then given to the web page, as if you had picked it yourself, so the website receives it under its own privacy terms. Key and credential files are always refused.
+**File uploads.** Files are read from your disk only when an agent asks to upload them. Before the Foxwright window asks you, the Foxwright program on your computer reads each file to compute a fingerprint (a SHA-256 hash), so that exactly the files you approve are attached; the contents stay on your computer and nothing is sent to Firefox or the website until you confirm. At most 20 files are uploaded at a time, and the window lists every one. The file is then given to the web page, as if you had picked it yourself, so the website receives it under its own privacy terms. Files Foxwright recognises as keys or credentials are refused.
 
 **PDFs.** To read a PDF shown in Firefox's PDF viewer, Foxwright downloads that same PDF again from the extension (a GET request to the site you approved, with your cookies, usually served from Firefox's cache). Its text is extracted on your computer and only goes to the agent like other page text.
 
