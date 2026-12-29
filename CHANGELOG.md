@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.10.0 (2026-12-25)
+## 0.10.0 (2026-12-28)
 
 Fixes from two independent reviews: secrets in the page outline and in screenshots, what Stop ends, pages you haven't approved, and simulated input that did something else than a person's click or key would. No new permissions and no new data collection. Update both parts: Firefox updates the extension from addons.mozilla.org, and `npx foxwright-firefox@latest setup` updates the helper (then restart your AI app).
 
@@ -8,7 +8,7 @@ Fixes from two independent reviews: secrets in the page outline and in screensho
 - Passwords, card numbers and codes were masked in their own field, but could show in the name of an element around it (a checkbox label or a table cell with the field inside), also in `find`, `wait_for` and the "Ask before" window. They are now left out there too. More fields count as secret by their name or label (`cardNumber`, `verificationCode`, "6-digit code", one box per digit), and so do text areas and rich editors that a page masks. A password field inside a web component stays hidden after "Show password". Email, phone and cardholder-name fields that say so in `autocomplete` stay readable.
 - A window that a page opens without an address and fills itself (a print view, a sign-in popup) was taken for an empty tab: it could be pictured without asking. Blank tabs now give no picture and take no keys.
 - Four messages named the full address or title of a page you haven't approved. The agent now only gets the site's name.
-- Going back or forward into a site approved for reading only asks first, like opening a page there. A PDF or JSON document on such a site isn't requested again without asking.
+- Going back or forward on a site approved for reading only asks first, like opening a page there. When history leads from another site into a read-only one, Foxwright can't know that before going: it steps straight back out and asks, but that page has then been requested once, with your login. A PDF or JSON document on such a site isn't requested again without asking.
 - Stop ends more: a plain `wait`, a command sent again because its page had reloaded, a click held up by a busy page, calls waiting their turn and the later steps of a `browser_batch`, also when you press Resume right after. Real typing also ends when the extension is turned off. Stop reaches a tab that was dragged out of the group.
 - "Allow once" for a button counts for that button only. If another with the same name takes its place while you decide, nothing is pressed.
 - "Ask before sending, buying or deleting" knows more buttons: Subscribe, Book now, Reserve, Donate, Withdraw, Approve, Accept offer, Place bid, Refund, Make payment, Cancel subscription, Close account, Empty trash and the like.
@@ -46,6 +46,8 @@ Fixes from two independent reviews: secrets in the page outline and in screensho
 - With simulated input, a disabled button is no longer pressed, and a double click doesn't press what moved into the place of a button that is gone (it could order or delete twice).
 - With simulated input: scrolling over a wide table or a finished list scrolls the page; Enter no longer submits a form that Firefox would leave alone, and focus stays in the field; Tab stays in a dialog and goes into web components; Home, End and the arrow keys work in text areas and don't split emoji; punctuation keys carry their key code; an unknown key name is an error instead of "pressed".
 - `form_input` picked the first option that contained the value's letters ("US" chose "Australia"). It now takes the option's text, its beginning or the beginning of a word in it, and chooses nothing when several fit. Greyed-out options are refused. A switch reports the state it has after the page has redrawn.
+- `form_input` no longer sets a checkbox or radio button by hand when its click changed nothing. A page that keeps the old state does so on purpose (to ask "Are you sure?" first, say); the result now says the box is unchanged. Agents that relied on the old behaviour with custom checkboxes will see them stay as they were.
+- Dropping files onto an element that is not a file input, and that reacts to none of the drag events, is now an error that says nothing was attached. It used to report success.
 - Real input: no key or mouse button stays held down after an error, a drag that is cut short doesn't end in a click or push a slider to its end, a mistyped key is refused before anything is sent, and an option scrolled out of its list is scrolled to first.
 - Misspelled arguments (`tab_id`, `direction`) were dropped without a word, so an action could go to another tab. Common spellings now work; others that may name a tab, target or value are refused with the right name.
 - `find` and `filter: "interactive"` list greyed-out buttons, marked as such, and `find` sees two-character words, which is most of Chinese and Japanese.

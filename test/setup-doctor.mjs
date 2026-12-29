@@ -89,6 +89,16 @@ await test('launcherNodes reads the new launcher layout and the single path of 0
   expect(S.launcherNodes('@echo off\r\n"C:\\Program Files\\nodejs\\node.exe" "C:\\Users\\a\\.foxwright\\app\\foxwright.mjs" host %*\r\n')[0] === 'C:\\Program Files\\nodejs\\node.exe', 'old .bat');
 });
 
+await test('Claude Code on Windows: arguments cmd.exe can\'t carry are found before anything is removed', () => {
+  const add = (dir) => ['mcp', 'add', '--scope', 'user', 'foxwright', '-e', `FOXWRIGHT_GIF_DIR=${dir}`, '--', 'node', 'C:\\fw\\foxwright.mjs'];
+  const cmd = 'C:\\npm\\claude.cmd', win = { win: true };
+  expect(S.unsafeForCmd(cmd, add('C:\\Users\\x\\gifs\\'), win) === 'FOXWRIGHT_GIF_DIR=C:\\Users\\x\\gifs\\', 'a value ending in a backslash');
+  expect(S.unsafeForCmd(cmd, add('C:\\100%\\gifs'), win) === 'FOXWRIGHT_GIF_DIR=C:\\100%\\gifs', 'a percent sign');
+  expect(S.unsafeForCmd(cmd, add('C:\\Users\\x\\gifs'), win) === undefined, 'an ordinary folder');
+  expect(S.unsafeForCmd('C:\\bin\\claude.exe', add('C:\\100%\\'), win) === undefined, 'claude.exe does not go through cmd.exe');
+  expect(S.unsafeForCmd('/usr/local/bin/claude.cmd', add('/tmp/100%'), { win: false }) === undefined, 'not on Windows');
+});
+
 await test('Windows launcher: the helper and the log are named relative to the launcher (%~dp0), so a non-ASCII profile path is never written', () => {
   const dir = 'C:\\Users\\José\\.foxwright';
   const node = 'C:\\Program Files\\nodejs\\node.exe';

@@ -123,10 +123,17 @@ function which(name) {
  * own `shell: true` does it, with every argument quoted; arguments cmd.exe can't carry safely
  * inside quotes (" and %, which it expands even there) are refused instead of risking injection.
  */
+/** The first of `claude` and `args` that cmd.exe can't carry safely, where it would go through cmd.exe. */
+export function unsafeForCmd(claude, args, { win = isWin } = {}) {
+  if (!(win && /\.(cmd|bat)$/i.test(claude)))
+    return undefined;
+  return [claude, ...args].find(a => /["%\r\n]/.test(a) || /\\$/.test(a));
+}
+
 function runClaude(claude, args, opts = {}) {
   const o = { timeout: 60000, ...opts };
   if (isWin && /\.(cmd|bat)$/i.test(claude)) {
-    const bad = [claude, ...args].find(a => /["%\r\n]/.test(a) || /\\$/.test(a));
+    const bad = unsafeForCmd(claude, args);
     if (bad !== undefined)
       throw new Error(`can't pass ${JSON.stringify(bad)} through cmd.exe safely`);
     const line = [claude, ...args].map(a => `"${a}"`).join(' ');
@@ -960,9 +967,14 @@ export async function setup(flags) {
     const claude = which('claude');
     if (claude) {
       try {
-        runClaude(claude, ['mcp', 'remove', '--scope', 'user', 'foxwright'], { stdio: 'ignore' });
-      } catch { /* not there yet */ }
-      try {
+        // Checked before the old entry is removed: a value cmd.exe can't carry would otherwise
+        // leave Claude Code with no Foxwright entry at all.
+        const bad = unsafeForCmd(claude, addToClaudeCode);
+        if (bad !== undefined)
+          throw new Error(`can't pass ${JSON.stringify(bad)} through cmd.exe safely; the entry Claude Code has now was left as it is`);
+        try {
+          runClaude(claude, ['mcp', 'remove', '--scope', 'user', 'foxwright'], { stdio: 'ignore' });
+        } catch { /* not there yet */ }
         runClaude(claude, addToClaudeCode, { stdio: 'inherit' });
         console.log(c.ok('Added Foxwright to Claude Code (user scope).'));
         hooked.push('Claude Code');
