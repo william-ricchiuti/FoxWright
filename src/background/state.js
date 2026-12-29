@@ -65,6 +65,7 @@ export const state = {
   productName: 'Firefox',
   // what the agent did lately (shown in the popup and the in-page pill); memory only
   recentActions: [], // [{ at, tabId, text, own }] newest first, at most 12
+  questions: [], // [{ id, type, origin }] permission windows waiting for an answer, oldest first (prompt.js)
   labels: new Map(), // tabId -> { text, at }: the latest action summary, for the in-page pill
   // --- connection details for the popup and the welcome page (onboarding) ---
   helperVersion: null, // the connected helper's version (from hello-ack; older helpers don't say)
@@ -242,17 +243,19 @@ export function publicStatus() {
 }
 
 export async function updateBadge() {
-  const a = browser.action;
+  let text = '', color = null, title;
   if (state.paused) {
-    await a.setBadgeText({ text: '❚❚' });
-    await a.setBadgeBackgroundColor({ color: '#c8321b' });
-    await a.setTitle({ title: 'Foxwright: paused (click to resume)' });
+    [text, color, title] = ['❚❚', '#c8321b', 'Foxwright: paused (click to resume)'];
+  } else if (state.questions.length) {
+    // The window may be behind others or on another screen: the toolbar says that it is there.
+    [text, color, title] = ['?', '#c86a1b', 'Foxwright is waiting for your answer (click to find the window)'];
   } else if (!state.connected) {
-    await a.setBadgeText({ text: '!' });
-    await a.setBadgeBackgroundColor({ color: '#7a6b5d' });
-    await a.setTitle({ title: 'Foxwright: helper not connected (click for setup)' });
+    [text, color, title] = ['!', '#7a6b5d', 'Foxwright: helper not connected (click for setup)'];
   } else {
-    await a.setBadgeText({ text: '' });
-    await a.setTitle({ title: `Foxwright: ready${state.clients ? ` (${state.clients} agent${state.clients > 1 ? 's' : ''} connected)` : ''}` });
+    title = `Foxwright: ready${state.clients ? ` (${state.clients} agent${state.clients > 1 ? 's' : ''} connected)` : ''}`;
   }
+  // All sent at once: a question can come and go quickly, and a half-done older update must not
+  // put its title over the newer one.
+  const a = browser.action;
+  await Promise.all([a.setBadgeText({ text }), color && a.setBadgeBackgroundColor({ color }), a.setTitle({ title })]);
 }

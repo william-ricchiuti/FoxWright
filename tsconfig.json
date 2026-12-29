@@ -1,5 +1,6 @@
 {
-  // Only for `npm run typecheck`: esbuild strips the types without checking them.
+  // For `npm run typecheck`. esbuild reads this file too: it doesn't check types, but "strict" puts
+  // "use strict" into the bundles, so the source zip for AMO has to contain it.
   "compilerOptions": {
     "noEmit": true,
     "target": "es2024",

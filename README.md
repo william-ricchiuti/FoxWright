@@ -3,12 +3,25 @@
 [![CI](https://github.com/william-ricchiuti/FoxWright/actions/workflows/ci.yml/badge.svg)](https://github.com/william-ricchiuti/FoxWright/actions/workflows/ci.yml)
 [![Foxwright MCP server – quality and maintenance score on Glama](https://glama.ai/mcp/servers/william-ricchiuti/FoxWright/badges/score.svg)](https://glama.ai/mcp/servers/william-ricchiuti/FoxWright)
 
-**Let Claude (or any MCP-capable AI agent) use your real Firefox**: your tabs, your logins, your extensions.
+**Let Claude, Codex, Cursor or another AI app use the Firefox you already have: your tabs, your logins, your extensions.** You approve each site first, the AI works in its own tab group, and you can stop it at any time.
+
+![Foxwright asks before the agent may use a site; the agent then fills in a three-step signup form while its tab glows orange and a pill shows each action with a Stop button](docs/demo.gif)
+
+*Recorded from the current interface by `scripts/demo-gif.mjs`, which calls Foxwright's real tools on a local test page (no AI app in the loop).*
+
+- **You decide where it may go.** Foxwright asks in its own window before the AI reads or uses a new site. You can allow reading only.
+- **Password fields stay hidden.** The AI sees `(password, 14 characters)`, and screenshots cover the field.
+- **No Foxwright server.** Page content goes to a helper on your computer, and from there only to the AI app you connected.
+- **Tested with real AI agents.** Codex, OpenCode and Qwen Code passed 172 of 175 runs of 25 everyday tasks (version 0.8.0, November 2026). A separate program checked each result in the browser. [All the runs](docs/evaluations/0.8.1/README.md)
+
+**Know before you start:** a web page can still try to trick the AI, and Gmail and Google Docs are untested. See [Limitations](#limitations).
+
+**[Install from Firefox Add-ons](https://addons.mozilla.org/firefox/addon/foxwright/)** · [First 5 minutes](#your-first-5-minutes) · [Safety model](#safety-model) · Needs Firefox 152+ and Node.js 20+
 
 ## Your first 5 minutes
 
 1. **Install [Foxwright for Firefox](https://addons.mozilla.org/firefox/addon/foxwright/).** You’ll need Firefox 152+ and [Node.js](https://nodejs.org) 20+ (the LTS installer is fine). A setup page opens and walks you through the rest.
-2. **Install the helper and connect your AI app.** In a terminal (on Windows, Command Prompt), run the line for your app, then restart the app:
+2. **Install the helper and connect your AI app.** In a terminal (on Windows, Command Prompt), run the line for your app, then restart the app. If npx asks *Ok to proceed?*, press Enter.
    - Claude Desktop: `npx foxwright-firefox setup --claude-desktop`, then quit Claude Desktop completely and reopen it.
    - Claude Code: `npx foxwright-firefox setup --claude-code`, then start a new session.
    - Cursor, Codex, VS Code, Gemini CLI, Windsurf, Zed or another MCP app: `npx foxwright-firefox setup`, then copy the lines it prints for your app ([where each app keeps them](docs/CLIENTS.md)).
@@ -19,12 +32,6 @@
 > Use Foxwright to open https://example.com, tell me the main heading, and close the tab when you’re done.
 
 On Ubuntu, the built-in Firefox is a Snap, which usually can't start the helper: see [Install](#install). If something doesn't connect, run `npx foxwright-firefox doctor`. You can also share the [Foxwright agent guide](docs/AGENT-GUIDE.md) with your AI app.
-
-*Foxwright was called Zenko in versions 0.6.0 and 0.6.1, and Kitsune before that. It's unrelated to [junyeong-nero/kitsune](https://github.com/junyeong-nero/kitsune), a different project that happens to share the old name.*
-
-![Foxwright asks before the agent may use a site; the agent then fills in a three-step signup form while its tab glows orange and a pill shows each action with a Stop button](docs/demo.gif)
-
-*Recorded from the current interface by `scripts/demo-gif.mjs`, which calls Foxwright's real tools on a local test page (no AI app in the loop). The orange glow and the in-page pill show which tab the agent is using.*
 
 Foxwright is a Firefox extension plus a small helper program. The helper gives your AI client browser tools (`read_page`, `find`, `computer`, `form_input`, `navigate`, …) whose names and arguments are modeled on Claude in Chrome's published tool definitions. Foxwright is an independent project, not made by or affiliated with Anthropic, and its behavior differs where Firefox's APIs differ from Chrome's.
 
@@ -40,7 +47,7 @@ Foxwright is a Firefox extension plus a small helper program. The helper gives y
 
 ## Why this exists
 
-Chrome extensions can call Chrome's DevTools protocol (`chrome.debugger`). That's how Claude in Chrome gets a page outline and real mouse and keyboard input. Firefox extensions have no equivalent API ([bug 1316741](https://bugzilla.mozilla.org/show_bug.cgi?id=1316741)). Several projects now connect AI agents to Firefox, each with different trade-offs. This is how they compare as of November 2026, based on each project's own code and README (the rows for Mozilla's server, FoxMCP and Claudezilla were checked again on 22 December 2026):
+Chrome extensions can call Chrome's DevTools protocol (`chrome.debugger`). That's how Claude in Chrome gets a page outline and real mouse and keyboard input. Firefox extensions have no equivalent API ([bug 1316741](https://bugzilla.mozilla.org/show_bug.cgi?id=1316741)). Several projects now connect AI agents to Firefox, each with different trade-offs. This is how they compare as of November 2026, based on each project's own code and README (the rows for Mozilla's server, FoxMCP, Claudezilla, Foxhand and kitsune were checked again in December 2026):
 
 | | Your real profile (logins, extensions)? | Page outline for the AI | Input that React/Vue/editors accept | Security |
 |---|---|---|---|---|
@@ -49,14 +56,14 @@ Chrome extensions can call Chrome's DevTools protocol (`chrome.debugger`). That'
 | Blueprint MCP (Firefox) | yes | its store listing says the snapshot isn't available in Firefox | appends to `.value` (React ignores it) | local WebSocket |
 | ClaudeCodeBrowser | yes | screenshots / raw DOM | basic DOM events | HTTP server on localhost; API key in the current code, none in the store version; polls twice a second |
 | FoxMCP | yes, several profiles at once | run-a-script only, no page outline | none (scripts only) | local WebSocket, no caller authentication |
-| Claudezilla | yes | accessibility snapshot ("screen reader view") | click and type by element; its README doesn't say which kind of events | Unix socket or Windows named pipe, no open port; optional list of allowed domains |
+| Claudezilla | yes | accessibility snapshot ("screen reader view") | click and type by element; its README doesn't say which kind of events | Unix socket or Windows named pipe, no open port; optional list of allowed domains, which the agent can clear |
 | browser-control-mcp, FireMCP | yes | read-only (FireMCP can also open, close and group tabs) | none (by design) | shared secret, per-site consent |
-| Foxhand | yes | its README: a snapshot that finds div buttons, closed shadow DOM and cross-site iframes | its README: "typing sends real key presses" | helper on localhost with a 256-bit bearer token; a visible AI cursor that says what it's doing; 45 tools incl. bookmarks, history, cookies |
+| Foxhand | yes | accessibility snapshot | clicks and types (which kind of events wasn't checked) | helper on localhost with a bearer token; a visible AI cursor that says what it's doing; 47 tools incl. bookmarks, history, cookies |
 | FoxPilot | yes (also Chrome/Edge) | accessibility snapshot with stable ids | click, type, fill in an opt-in "Automation Mode" | loopback connection, per-domain consent, audit log of tool calls |
-| kitsune (junyeong-nero; Python, unrelated to this project) | yes, in background tabs; your own tabs are read-only until you approve | Playwright MCP's tool names and snapshot | not stated in its README | local bridge with a token; read / draft / act modes |
+| kitsune (junyeong-nero; Python, unrelated to this project) | yes, in background tabs; your own tabs are read-only until you approve | three tools with Python scripting by default; an older set with Playwright MCP's names | its README mentions "OS-level trusted input" | local bridge with a token |
 | **Foxwright** | **yes** | full accessibility outline (roles, names, states, values, refs), iframes included | synthetic events tuned per framework; **real input automatically** when Firefox runs with remote debugging | owner-only socket, no open port; per-site approval in an extension-owned window |
 
-If you don't need your own logged-in browser, Playwright MCP is a solid choice. Among the tools that use your own Firefox, Foxwright's differences are approval for each site in a window that neither the page nor the agent can press, tool names and arguments modeled on Claude in Chrome's, real input through WebDriver BiDi when you turn it on, and a published real-agent evaluation (below). It also opens no TCP port in the default mode (like Claudezilla) and works with several Firefox profiles at once (like FoxMCP).
+If you don't need your own logged-in browser, Playwright MCP is a solid choice. Among the tools here that use your own Firefox and can also click and type, Foxwright's differences are approval for each site in a window that neither the page nor the agent can press, tool names and arguments modeled on Claude in Chrome's, and real input through WebDriver BiDi when you turn it on. It also opens no TCP port in the default mode (like Claudezilla) and works with several Firefox profiles at once (like FoxMCP).
 
 How Foxwright fills the gaps:
 
@@ -105,7 +112,7 @@ So Foxwright's tools aren't tied to Claude: models from other vendors used them 
 
 Version 0.3.0 scored 16/16 on the first 16 tasks with looser checks ($1.57 and $1.58; the model wasn't recorded then). The very first version scored 14/16. The agent's own transcripts drove the fixes: multi-step batching, text search within a page, a `form_input` that handles custom dropdowns, word selection on double-click, and more forgiving arguments. Full reports: [synthetic](docs/agent-eval-synthetic.md), [trusted](docs/agent-eval-trusted.md).
 
-These numbers are a useful signal, not a guarantee: one run per task for the first 17, demo sites rather than your logged-in accounts, and no permission prompts. The checks look at what the page ended up with, for example that only the word "Kitsune" is bold in the editor task. Seven of the 17 were loose when these runs were made (the shop task didn't check the name on the order, the passport task accepted any price); they have been tightened since, and the runs haven't been repeated. The reports keep only the start of each answer; nothing in them suggests a wrong pass, but they can't rule one out. The evaluation can also run with permission prompts on (`--ask`) and repeat tasks (`--repeat N`). Run it yourself with `node test/agent-eval.mjs`. It needs the `claude` CLI; the cost depends on the model (about $4 per run with Opus 5.5, which on a Claude subscription counts against its usage limits).
+These numbers are a useful signal, not a guarantee: one run per task for the first 17, demo sites rather than your logged-in accounts, and no permission prompts. The checks look at what the page ended up with, for example that only the word "Kitsune" is bold in the editor task. Seven of the 17 were loose when these runs were made (the shop task didn't check the name on the order, the passport task accepted any price); they have been tightened since, and the runs haven't been repeated. The reports keep only the start of each answer; nothing in them suggests a wrong pass, but they can't rule one out. The evaluation can also run with permission prompts on (`--ask`) and repeat tasks (`--repeat N`). Run it yourself with `node test/agent-eval.mjs`. It needs the `claude` CLI; the cost depends on the model (the first 17 of the 25 tasks cost about $4 with Opus 5.5, which on a Claude subscription counts against its usage limits).
 
 ## Install
 
@@ -119,9 +126,9 @@ Run this to register the helper with Firefox and add the MCP server to both Clau
 npx foxwright-firefox setup --claude-code --claude-desktop
 ```
 
-Setup copies one self-contained file to `~/.foxwright/app/` (on Windows, `%USERPROFILE%\.foxwright\app\`) and registers it with Firefox. At the end it prints ready-to-paste settings for Codex, Gemini CLI, VS Code, Cursor, Windsurf, Zed and other MCP apps; [docs/CLIENTS.md](docs/CLIENTS.md) shows where each app keeps them. The extension's setup page shows **Connected** as soon as Firefox finds the helper.
+Run it as yourself, not with `sudo`. Setup copies one self-contained file to `~/.foxwright/app/` (on Windows, `%USERPROFILE%\.foxwright\app\`) and registers it with Firefox. At the end it prints ready-to-paste settings for Codex, Gemini CLI, VS Code, Cursor, Windsurf, Zed and other MCP apps; [docs/CLIENTS.md](docs/CLIENTS.md) shows where each app keeps them. The extension's setup page shows **Connected** as soon as Firefox finds the helper.
 
-**Windows:** use Command Prompt. If PowerShell says "running scripts is disabled on this system", type `npx.cmd` instead of `npx`.
+**Windows:** use Command Prompt. If PowerShell says "running scripts is disabled on this system", type `npx.cmd` instead of `npx`. If your Firefox runs on Windows, run setup in Windows too, not inside WSL: Firefox on Windows can't start a helper that is installed there.
 
 **No Node.js, or an old one?** The terminal says `npx: command not found`, "'npx' is not recognized", or setup says it needs Node.js 20. Install the LTS version from [nodejs.org](https://nodejs.org), open a new terminal window, and run setup again.
 
@@ -161,7 +168,7 @@ firefox --remote-debugging-port=9222
 & "C:\Program Files\Mozilla Firefox\firefox.exe" --remote-debugging-port=9222
 ```
 
-Foxwright picks it up automatically. `tabs_context_mcp` reports `Input mode: trusted`, and so does the toolbar popup.
+Foxwright picks it up automatically. `tabs_context_mcp` then reports `Input mode: trusted`, and the toolbar popup shows *Input: Real (remote debugging)*.
 
 **Before turning this on, know that:**
 
@@ -180,19 +187,19 @@ Without it, Foxwright works on most sites. The things that need real input are l
   - A link the agent clicks, or a redirect, can still take the tab to a site you haven't approved, as it would for you. The agent sees nothing of that page beyond the site's name, and can do nothing on it, until you approve it.
   - This covers embedded frames from other sites too: they stay hidden from the agent until you approve that site.
   - You can review and revoke sites in the toolbar popup, or switch to "Allow all sites" if you prefer.
-- **Read only or full access.** When you approve a site you can tick *Read only*. The agent can then read the page that is open, take screenshots, scroll, hover, use PageUp/PageDown, Home/End, the arrow keys and Escape (not on a form field). It can't click, type, fill in forms, upload files, accept dialogs or run scripts; if it tries, Foxwright asks you once whether to allow that on this site. Opening another page on a read-only site (also reloading, going back or forward, or downloading a PDF or JSON document again) asks you each time, because loading a page sends a request with your login, and on some sites that alone changes things (a sign-out link, an unsubscribe link, a one-click confirmation from an email). The exception is a link on another site, where the agent may click: following it to a read-only site doesn't ask. The window shows the site and the page's path, never its query.
+- **Read only or full access.** When you approve a site you can tick *Read only*. The agent can then read the page that is open, take screenshots, scroll, hover, use PageUp/PageDown, Home/End, the arrow keys and Escape (not on a form field). It can't click, type, fill in forms, upload files, accept dialogs or run scripts; if it tries, Foxwright asks you once whether to allow that on this site. Opening another page on a read-only site (also reloading, going back or forward, or downloading a PDF or JSON document again) asks you each time, because loading a page sends a request with your login, and on some sites that alone changes things (a sign-out link, an unsubscribe link, a one-click confirmation from an email). Two ways there don't ask: a link the agent clicks on another site where it may click, and a redirect. Going back or forward to one steps back out first, and asks. The window shows the site and the page's path, never its query.
 - **Allow for 1 hour** sits between *this session* and *always*. The popup shows when it ends.
-- **Ask before sending, buying or deleting** (off by default, in the toolbar popup). Foxwright asks before the agent submits a form, presses Enter in a form field, or clicks a button or link named like Send, Post, Pay, Buy, Order, Delete, Remove, Confirm, Transfer or Sign. The window shows the element's name as the website labels it and the agent's own description, each labelled as such. It's a safety net, not a guarantee: it can't catch every action a site treats as "send", such as Enter in a chat box, and the word list is English.
+- **Ask before sending, buying or deleting** (off by default, in the toolbar popup). Foxwright asks before the agent submits a form, presses Enter in a form field, or clicks a button or link named like Send, Post, Pay, Buy, Order, Delete, Remove, Confirm, Transfer, Sign, Subscribe, Book now, Reserve, Donate, Approve, Accept offer, Refund or Cancel subscription. Your answer counts for that one button only, also if another with the same name takes its place meanwhile. The window shows the element's name as the website labels it and the agent's own description, each labelled as such. It's a safety net, not a guarantee: it can't catch every action a site treats as "send", such as Enter in a chat box, and the word list is English.
 - **Private windows** are never used by the agent, even if you allow Foxwright in private windows.
-- **Firefox containers** keep their approvals apart: approving a site in your normal tabs doesn't approve it in a "Work" or "Banking" container tab you drag into the Foxwright group, and the other way round. The window says when a tab is in a container, and the toolbar popup lists container approvals separately. Approvals from before 0.9, and sites set by an administrator's policy, apply to normal tabs only.
-- **Activity log.** The Activity page (toolbar popup → Activity) lists the agent's actions and your permission answers, newest first: time, site (origin only), tab, a short description and the result. Export it as JSON or clear it there; you can also turn it off.
+- **Firefox containers** keep their approvals apart: approving a site in your normal tabs doesn't approve it in a "Work" or "Banking" container tab you drag into the Foxwright group, and the other way round. The window says when a tab is in a container, and the toolbar popup lists container approvals separately. With simulated input, a link that opens a new tab isn't opened from a container tab, because the new tab would be outside the container. Approvals from before 0.9, and sites set by an administrator's policy, apply to normal tabs only.
+- **Activity log.** The Activity page (toolbar popup → Activity) lists the agent's actions and your permission answers, newest first: time, site (origin only), tab, a short description and the result. The descriptions are Foxwright's own; the agent's words appear only in the toolbar popup and aren't saved. Export it as JSON or clear it there; you can also turn it off.
 - **Commands stay on the approved site.** Every command is tied to the site you approved. If the page has since navigated to another site, the content script refuses it.
 - **File uploads need your OK each time.** Foxwright shows you every file's name and size (at most 20 files per upload) and waits for your confirmation. It reads the files on your computer first to fingerprint them, so that exactly the files you approved are attached and a file changed afterwards is refused; nothing is sent until you approve. Files it recognises as keys or credentials are refused without asking: `~/.ssh`, `.env`, `*.pem`, cloud CLI credentials, AI tools' settings and sign-ins (Claude, Codex, Gemini, OpenCode, `mcp.json`), browser profiles (saved passwords and cookies), Terraform state, wallets and shell history. No list knows every secret file, so read the names in the window before you click Upload. Uploads need the extension and the helper from 0.9 on; with an older one Foxwright refuses the upload and says what to update.
-- **Passwords stay hidden.** Password fields appear to the agent as `(password, N characters)`, never their contents, even when Firefox has filled in a saved login or the page's "Show password" button turned them into plain text. Card numbers, security codes, one-time codes, PINs and fields a page masks with CSS are hidden the same way (`(secret value, N characters)`); an ordinary field that looks like one of these is hidden too. Screenshots grey these fields out, in the page and in embedded frames; if Foxwright can't check a frame, it greys out the whole frame, and if it can't check the page, it takes no screenshot.
-- **The permission window can't be clicked by accident.** Its buttons only work after it has been on screen for a moment, so a window that pops up under your cursor mid-click can't catch that click. The default button is *Allow this session*, not *Always allow*. The page's title is shown, labelled as coming from the website.
+- **Passwords stay hidden.** Password fields appear to the agent as `(password, N characters)`, never their contents, even when Firefox has filled in a saved login or the page's "Show password" button turned them into plain text. Card numbers, security codes, one-time codes, PINs and fields a page masks with CSS are hidden the same way (`(secret value, N characters)`), also in the names of elements around such a field; an ordinary field that looks like one of these is hidden too. Screenshots grey these fields out, in the page and in embedded frames; if Foxwright can't check a frame, it greys out the whole frame, and if it can't check the page, it takes no screenshot.
+- **The permission window can't be clicked by accident.** Its buttons only work after it has been on screen for a moment, so a window that pops up under your cursor mid-click can't catch that click. Typing starts that moment again, so a window that appears in mid-sentence isn't answered by your next key. Then *Deny* has the focus, so Enter denies; *Allow this session* is the highlighted button, not *Always allow*. While a question waits, the toolbar button shows a `?`, and its popup can bring the window to the front. The page's title is shown, labelled as coming from the website.
 - **Stopping the agent.** Any of these pauses it:
   - the toolbar popup
-  - **Alt+Shift+K**
+  - **Alt+Shift+K** (or the shortcut you set for it in `about:addons`)
   - the in-page *Stop* pill
 
   Stopping interrupts work already in progress: open permission windows are denied, typing and drags stop at the next keystroke or step, and the agent is told you stopped it. What was approved before you pressed Stop (an action you allowed at the same moment, an upload waiting to be sent, an answer prepared for the next dialog) stays void after Resume.
@@ -215,7 +222,7 @@ Foxwright's tool names and arguments are modeled on Claude in Chrome's published
 | `read_page` | Accessibility outline with refs. Open popups and dialogs are listed first. Options: `filter: "interactive"`, `visible_only` (just what's on screen), `depth`, `ref_id` (a subtree, or the inside of an iframe), `max_chars`. |
 | `find` | Find elements by description ("search box", "add to cart button"). |
 | `computer` | `screenshot`, `zoom`, `left_click`, `right_click`, `double_click`, `triple_click`, `hover`, `type`, `key`, `scroll`, `scroll_to`, `left_click_drag`, `wait`. Coordinates, or refs for clicks. `action_summary` describes the action for you (see Safety model). |
-| `form_input` | Set text fields, selects, checkboxes, radios, date/range inputs and rich-text editors by ref. On custom dropdowns and autocompletes (MUI, react-select, Radix…) it opens the list, types, and clicks the matching option. |
+| `form_input` | Set text fields, selects, checkboxes, radios, date/range inputs and rich-text editors by ref. On custom dropdowns and autocompletes (MUI, react-select, Radix…) it opens the list, types, and clicks the matching option. If a value could mean several options, it chooses nothing and lists them. |
 | `get_page_text` | Readable text of the main content, 20k characters at a time (`offset` for more). With `query`, it returns only the passages about that topic. |
 | `gif_creator` | Record the session as an animated GIF (`start_recording` → act → `stop_recording` → `export`, which saves to Downloads). Frames show click circles, drag arrows, each action's label, a progress bar and a small watermark; `options` turns these off and sets `quality`. With `coordinate`, export also drops the GIF onto the page (you confirm the upload). |
 | `browser_batch` | Several of the above in one call, e.g. fill three fields and click Submit. Stops at the first error. |
@@ -280,10 +287,10 @@ node test/e2e-idle.mjs                      # still answers after the event page
 node test/bidi-connect.mjs                  # real-input client vs a fake one-session Firefox (no browser)
 node test/bench-actions.mjs                 # latency of common tool calls
 node test/realsites.mjs                     # 52 tasks on real websites (needs internet)
-node test/agent-eval.mjs [--trusted|--ask]  # a real Claude Code agent does 17 tasks (needs the claude CLI; about $4 with Opus 5.5)
+node test/agent-eval.mjs [--trusted|--ask]  # a real Claude Code agent does 25 tasks (needs the claude CLI; the first 17 cost about $4 with Opus 5.5)
 bash scripts/mac-test.sh [quick|agent]      # the main suites on macOS, against a throwaway copy of your Firefox
 npx web-ext lint --source-dir dist/store
-node scripts/version.mjs check              # the three version numbers agree
+node scripts/version.mjs check              # the version numbers agree
 ```
 
 On Linux the tests don't touch your own Foxwright install: they set up the helper in a temporary home folder. On macOS they use your real `~/.foxwright`, so run `node host/dist/foxwright.mjs setup` again afterwards if you use a released version.
@@ -299,6 +306,8 @@ Layout:
 - `vendor/playwright/`: the unmodified upstream files. The build-time patches (contenteditable roles, hidden password values, closed shadow roots) are documented in its README.
 
 ## Credits
+
+Foxwright was called Zenko in version 0.6.0, and Kitsune before that. It's unrelated to [junyeong-nero/kitsune](https://github.com/junyeong-nero/kitsune), a different project that happens to share the old name.
 
 The accessibility-snapshot engine is from [Playwright](https://github.com/microsoft/playwright) (Apache-2.0, © Microsoft). Foxwright is not affiliated with Anthropic or Mozilla. "Claude" is a trademark of Anthropic and "Firefox" is a trademark of the Mozilla Foundation.
 

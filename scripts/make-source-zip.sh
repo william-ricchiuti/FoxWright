@@ -27,7 +27,7 @@ in dist/store is copied as-is from extension/.
 To also build the companion helper (npm package "foxwright-firefox", not part of
 the add-on): npm run build  -> host/dist/foxwright.mjs
 TXT
-zip -r -q "$OUT" BUILDING.txt README.md PRIVACY.md LICENSE NOTICE package.json package-lock.json scripts src extension vendor docs \
+zip -r -q "$OUT" BUILDING.txt README.md PRIVACY.md LICENSE NOTICE package.json package-lock.json tsconfig.json scripts src extension vendor docs \
   host/src host/build.mjs host/package.json host/package-lock.json host/LICENSE host/README.md \
   -x '*/node_modules/*' '*.DS_Store' 'docs/demo.gif'
 rm -f BUILDING.txt

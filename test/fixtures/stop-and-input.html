@@ -1,0 +1,66 @@
+<!doctype html><html><head><meta charset="utf-8"><title>Stop and input</title>
+<style>
+  body { margin: 0; font-family: sans-serif; }
+  .box { position: absolute; left: 20px; width: 220px; height: 40px; box-sizing: border-box; }
+  #list { position: absolute; left: 260px; top: 20px; margin: 0; padding: 0; list-style: none; width: 200px; }
+  #list li { height: 30px; }
+  #card { left: 20px; top: 300px; background: #cde; }
+  #bin { left: 500px; top: 300px; background: #edc; }
+  #ad { position: fixed; left: 500px; top: 60px; width: 200px; height: 100px; border: 0; }
+</style></head><body>
+<!-- A list whose option arrives late (?late=ms after typing), as one loaded from a server does; ?late=never: when showOption() is called. -->
+<input class="box" style="top:20px" id="combo" role="combobox" aria-label="Fruit" aria-controls="list" autocomplete="off"><ul id="list" role="listbox"></ul>
+<input class="box" style="top:70px" id="slow" aria-label="Slow field">
+<input class="box" style="top:120px" id="other" aria-label="Other field">
+<input class="box" style="top:170px" id="day" type="date" aria-label="Start day" value="2026-01-31">
+<input class="box" style="top:220px" id="locked" aria-label="Locked field" value="old" disabled>
+<div class="box" id="card" draggable="true">Card</div>
+<div class="box" id="bin">Bin</div>
+<input class="box" style="top:380px" id="before" aria-label="Anchor box">
+<button class="box" style="top:430px" id="pay" type="button">Pay now</button>
+<button class="box" style="top:480px" id="menu" type="button">Menu</button>
+<form id="f"><input class="box" style="top:530px" id="q" aria-label="Form field"></form>
+<iframe id="ad" title="Ad" hidden></iframe>
+<script>
+const $ = id => document.getElementById(id);
+const params = new URLSearchParams(location.search);
+window.log = [];
+const note = s => window.log.push(s);
+const busy = ms => { const end = performance.now() + ms; while (performance.now() < end) { /* the page is working */ } };
+
+function showOption() {
+  $('list').innerHTML = '<li role="option" id="banana">Banana</li>';
+  $('banana').addEventListener('click', () => note('chosen'));
+  return true;
+}
+let asked = false;
+$('combo').addEventListener('input', () => {
+  if (asked || !$('combo').value) return;
+  asked = true;
+  if (params.get('late') !== 'never')
+    setTimeout(showOption, Number(params.get('late') || 300));
+});
+// Every key takes 400 ms, so Stop or a cancelled call lands while the typing is under way.
+$('slow').addEventListener('keydown', () => { note('key'); busy(400); });
+
+for (const t of ['dragstart', 'dragend', 'mouseup'])
+  $('card').addEventListener(t, () => note('card ' + t));
+$('bin').addEventListener('dragover', e => e.preventDefault());
+for (const t of ['drop', 'mouseup'])
+  $('bin').addEventListener(t, e => { e.preventDefault(); note('bin ' + t); });
+addEventListener('mousemove', (e) => { if (e.buttons === 1) { note('move'); if (params.has('slowdrag')) busy(250); } });
+
+$('pay').addEventListener('click', () => note('PAID'));
+$('menu').addEventListener('click', () => note('menu'));
+$('f').addEventListener('submit', (e) => { e.preventDefault(); note('SUBMITTED'); });
+
+// ?ad=still | ?ad=sliding: an embedded frame from another site, all magenta; sliding moves all the time.
+if (params.has('ad')) {
+  $('ad').src = 'http://localhost:8766/stop-and-input-ad.html';
+  $('ad').hidden = false;
+  if (params.get('ad') === 'sliding') { // down the page, 200 px a second, then from the top again
+    const slide = () => { $('ad').style.top = 60 + performance.now() / 5 % 400 + 'px'; requestAnimationFrame(slide); };
+    slide();
+  }
+}
+</script></body></html>

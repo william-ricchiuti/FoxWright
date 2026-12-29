@@ -30,8 +30,15 @@ const release = block('docs/amo/LISTING.md', `## Release notes for ${version}`);
 const meta = { version: {} };
 if (approval) meta.version.approval_notes = approval;
 if (release) meta.version.release_notes = { 'en-US': release };
-for (const [name, found] of [['reviewer notes', approval], ['release notes', release]])
-  if (!found) console.log(`::warning::No ${name} for ${version} in the docs; AMO gets the version without them.`);
-if (approval && approval.length > APPROVAL_MAX)
-  console.log(`::warning::Reviewer notes for ${version} have ${approval.length} characters; AMO accepts about ${APPROVAL_MAX}.`);
+// Stop here rather than warn: AMO doesn't take the same version twice, so notes can't be added by a second run.
+const problems = [
+  !approval && `No reviewer notes for ${version}: add "### ${version} reviewer notes" with a fenced block to docs/AMO-SUBMISSION.md.`,
+  !release && `No release notes for ${version}: add "## Release notes for ${version}" with a fenced block to docs/amo/LISTING.md.`,
+  approval && approval.length > APPROVAL_MAX && `Reviewer notes for ${version} have ${approval.length} characters; AMO accepts about ${APPROVAL_MAX}.`,
+].filter(Boolean);
+if (problems.length) {
+  for (const p of problems)
+    console.error(`::error::${p}`);
+  process.exit(1);
+}
 fs.writeFileSync(out, `${JSON.stringify(meta, null, 2)}\n`);

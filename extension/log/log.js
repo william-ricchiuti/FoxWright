@@ -4,7 +4,7 @@ const $ = (id) => document.getElementById(id);
 
 const ACTION_RESULTS = { allowed: 'Done', denied: 'Not allowed', paused: 'Stopped (paused)', failed: 'Failed' };
 const ANSWER_RESULTS = { asked: 'Asked you', allowed: 'Allowed', once: 'Allowed (session)', hour: 'Allowed (1 hour)', always: 'Allowed (always)', denied: 'Denied', timeout: 'No answer (timed out)', dismissed: 'Window closed', paused: 'Denied (paused)' };
-const KIND_LABEL = { site: 'Site access', frame: 'Embedded site', upload: 'File upload', pair: 'Use this Firefox', upgrade: 'Click and type on a read-only site', confirm: 'Send, buy or delete' };
+const KIND_LABEL = { site: 'Site access', frame: 'Embedded site', upload: 'File upload', pair: 'Use this Firefox', upgrade: 'Click and type on a read-only site', confirm: 'Send, buy or delete', open: 'Read-only site' };
 
 let data = { enabled: true, entries: [] };
 let shownKey = '';
@@ -15,13 +15,14 @@ function stamp(t) {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
 }
 const siteLabel = o => (o ? o.replace(/^https:\/\//, '') : '—');
-const UPLOAD_RESULTS = { ...ANSWER_RESULTS, once: 'Approved', denied: 'Refused' };
+// Answers that count for one time only, not for the session.
+const ONE_TIME = { upload: { once: 'Approved', denied: 'Refused' }, pair: { once: 'Connected' }, confirm: { once: 'Allowed once' }, open: { once: 'Allowed once' } };
 function resultLabel(e) {
-  return (e.k === 'action' ? ACTION_RESULTS : e.k === 'upload' ? UPLOAD_RESULTS : ANSWER_RESULTS)[e.r] || e.r;
+  return (e.k === 'action' ? ACTION_RESULTS : { ...ANSWER_RESULTS, ...ONE_TIME[e.k] })[e.r] || e.r;
 }
 function describe(e) {
   if (e.k === 'action')
-    return e.own ? `“${e.x}”` : e.x;
+    return e.x;
   return e.x ? `${KIND_LABEL[e.k] || 'Question'}: ${e.x}` : (KIND_LABEL[e.k] || 'Question');
 }
 
@@ -107,7 +108,6 @@ function exportJson() {
       site: e.o,
       tabId: e.tab,
       description: e.x,
-      agentWords: e.own,
       result: e.r,
     })),
   }, null, 2);

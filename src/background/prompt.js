@@ -1,7 +1,7 @@
 // Human confirmations shown in an extension-owned popup window (not in the web page),
 // so pages can't hide, restyle, overlay or click-jack them.
 /* global browser */
-import { state } from './state.js';
+import { state, updateBadge } from './state.js';
 import { logQuestion } from './actionlog.js';
 
 const pending = new Map(); // id -> { req, resolve, windowId, timer, at }
@@ -64,6 +64,21 @@ function tidyRequest(req) {
   return out;
 }
 
+/** Keep the badge, the toolbar title and the popup's "waiting for your answer" row up to date. */
+function noteWaiting() {
+  state.questions = [...pending].map(([id, e]) => ({ id, type: e.req.type, origin: e.req.origin }));
+  updateBadge().catch(() => {});
+}
+
+/** The popup's Show button: bring a waiting permission window to the front. */
+export async function showQuestion(id) {
+  const windowId = pending.get(id)?.windowId;
+  if (windowId == null)
+    return;
+  const w = await browser.windows.get(windowId);
+  await browser.windows.update(windowId, { focused: true, ...(w.state === 'minimized' ? { state: 'normal' } : {}) });
+}
+
 function ask(req) {
   // Which tab's call waits on this window: a cancelled call closes only windows nobody else waits on.
   const owner = typeof req.tabId === 'number' ? req.tabId : null;
@@ -83,6 +98,7 @@ function ask(req) {
   const p = new Promise((resolve) => {
     entry.resolve = resolve;
     pending.set(id, entry);
+    noteWaiting();
     entry.timer = setTimeout(() => finish(id, 'timeout'), state.promptTimeoutMs);
     const height = { upload: 420, pair: 330, action: 440, upgrade: 380 }[req.type] || 410;
     browser.windows.create({ url: `${PROMPT_URL()}?id=${id}`, type: 'popup', width: 520, height, focused: true })
@@ -105,6 +121,7 @@ function finish(id, answer, level = 'full') {
   if (!e)
     return;
   pending.delete(id);
+  noteWaiting();
   clearTimeout(e.timer);
   if (e.windowId != null && answer === 'timeout')
     browser.windows.remove(e.windowId).catch(() => {});

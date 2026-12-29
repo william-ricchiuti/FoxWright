@@ -2,6 +2,8 @@
 // so the user can review and export it later (the Activity page). Privacy rules, enforced here:
 //   - a site is stored as its origin (scheme://host:port), never a full URL;
 //   - no typed text, page content, form values or key sequences that could spell text;
+//   - so Foxwright's own descriptions only: the agent's action_summary is free text that can quote
+//     anything it typed or read, and stays in the in-memory list the popup shows (state.js noteAction);
 //   - written in batches (a short timer), not on every action; at most MAX entries.
 // Turning the log off (the Activity page) stops recording; the in-memory popup list stays.
 /* global browser */
@@ -14,8 +16,9 @@ const FLUSH_MS = 2000;
 
 const RESULTS = new Set(['allowed', 'denied', 'paused', 'failed', 'asked', 'once', 'always', 'hour', 'timeout', 'dismissed']);
 // 'upgrade': a read-only site asked to allow clicking and typing. 'confirm': the question before a
-// consequential action ("Confirm before sending, buying or deleting").
-const KINDS = new Set(['action', 'site', 'frame', 'upgrade', 'upload', 'pair', 'confirm']);
+// consequential action ("Confirm before sending, buying or deleting"). 'open': the one before
+// loading a page on a read-only site.
+const KINDS = new Set(['action', 'site', 'frame', 'upgrade', 'upload', 'pair', 'confirm', 'open']);
 
 let entries = []; // oldest first, as stored
 let loaded = false;
@@ -43,13 +46,21 @@ export async function loadLog() {
     const got = await browser.storage.local.get({ [KEY]: [], [ENABLED_KEY]: true });
     enabled = got[ENABLED_KEY] !== false;
     const stored = Array.isArray(got[KEY]) ? got[KEY].filter(e => e && typeof e.t === 'number') : [];
+    // Versions up to 0.9.1 also stored the agent's own summaries (own: true): take the words out.
+    for (const e of stored) {
+      if (e.own) {
+        e.x = 'An action (the agent\'s own description is no longer kept)';
+        dirty = true;
+      }
+      delete e.own;
+    }
     // Entries logged while loading come after the stored ones.
     entries = stored.concat(entries);
   } catch { /* storage unavailable: keep memory only */ }
   loaded = true;
   if (entries.length > LOG_MAX)
     entries.splice(0, entries.length - LOG_MAX);
-  if (pending.length)
+  if (pending.length || dirty)
     scheduleFlush();
 }
 
@@ -62,9 +73,9 @@ export function logEnabled() {
  *   kind:   'action' (an agent tool call) | 'site' | 'frame' | 'upload' | 'pair' (a permission question)
  *   result: action → 'allowed' | 'denied' | 'paused' | 'failed';
  *           question → 'asked' | 'once' | 'always' | 'denied' | 'timeout' | 'dismissed' | 'paused'
- *   origin or url (reduced to its origin), tabId, text (one line, ≤120 chars), own (agent's words)
+ *   origin or url (reduced to its origin), tabId, text (one line, ≤120 chars, Foxwright's own words)
  */
-export function logEvent({ kind = 'action', origin, url, tabId, text, own = false, result, level } = {}) {
+export function logEvent({ kind = 'action', origin, url, tabId, text, result, level } = {}) {
   if (!enabled)
     return;
   const o = typeof origin === 'string' ? logOrigin(origin) : (typeof url === 'string' ? logOrigin(url) : null);
@@ -74,7 +85,6 @@ export function logEvent({ kind = 'action', origin, url, tabId, text, own = fals
     o: o || null,
     tab: typeof tabId === 'number' ? tabId : null,
     x: cleanSummary(text || ''),
-    own: !!own,
     r: RESULTS.has(result) ? result : 'allowed',
   };
   if (level === 'read' || level === 'full')
@@ -156,6 +166,8 @@ export function logQuestion(req, answer, level) {
   let text = '';
   if (req.type === 'upload')
     text = `${n} file${n === 1 ? '' : 's'}`;
+  else if (req.navigation)
+    text = req.element?.role === 'document' ? 'Download a document again' : 'Open a page';
   else if (req.type === 'action')
     text = 'Confirm an action that may send, buy, delete or submit';
   else if (req.type === 'upgrade')
@@ -163,64 +175,13 @@ export function logQuestion(req, answer, level) {
   else if ((req.type === 'site' || req.type === 'frame') && granted)
     text = level === 'read' ? 'Read only' : 'Reading, clicking and typing';
   logEvent({
-    kind: req.type === 'action' ? 'confirm' : req.type,
+    kind: req.navigation ? 'open' : req.type === 'action' ? 'confirm' : req.type,
     origin: req.origin,
     tabId: req.tabId,
     text,
     result,
     level: granted && ['site', 'frame', 'upgrade'].includes(req.type) ? (level === 'read' ? 'read' : 'full') : undefined,
   });
-}
-
-// ---------- the agent's own summaries: keep the words, drop what the log must never hold ----------
-
-const URL_RE = /\b(?:https?|ftp|file|wss?):\/\/[^\s"'<>)\]]+/gi;
-const HOST_PATH_RE = /\b((?:[a-z0-9-]+\.)+[a-z]{2,})(?::\d+)?[/?#][^\s"'<>)\]]*/gi;
-const PATH_RE = /(?<![\w.:/])(?:~|\.{1,2})?\/(?:[^\s/"']+\/)+[^\s"']*|(?<![\w])[A-Za-z]:\\[^\s"']+|(?<![\w.:/])~\/[^\s"']+/g;
-
-/** Strings the agent passed to a tool that must not be repeated in the log: typed text, values, file paths. */
-function secretsOf(tool, a = {}) {
-  const out = [];
-  const add = (v) => {
-    if (typeof v === 'string' && v.trim().length >= 3)
-      out.push(v.trim().toLowerCase());
-    else if (typeof v === 'number')
-      out.push(String(v));
-  };
-  if (tool === 'computer' && (a.action === 'type' || a.action === 'key'))
-    add(a.text);
-  if (tool === 'form_input')
-    (Array.isArray(a.value) ? a.value : [a.value]).forEach(add);
-  if (tool === 'javascript_tool')
-    add(a.text);
-  if (tool === 'handle_dialog')
-    add(a.prompt_text);
-  if (tool === 'file_upload') {
-    for (const p of [...(Array.isArray(a.paths) ? a.paths : []), ...(Array.isArray(a.files) ? a.files.map(f => f?.name) : [])]) {
-      add(p);
-      if (typeof p === 'string')
-        add(p.split(/[\\/]/).pop().replace(/ \(.*$/, ''));
-    }
-  }
-  return out.filter(s => s.length >= 3);
-}
-
-/**
- * The agent's action_summary as the log may keep it: full addresses become their site, file
- * paths become "[file]", and a summary that repeats what the agent typed, a field value or a file
- * name is dropped altogether (returns ''; Foxwright's own description is logged instead).
- */
-export function summaryForLog(tool, a = {}) {
-  let s = cleanSummary(a?.action_summary);
-  if (!s)
-    return '';
-  const lower = s.toLowerCase();
-  if (secretsOf(tool, a).some(x => lower.includes(x)))
-    return '';
-  s = s.replace(URL_RE, u => logOrigin(u) || '[link]')
-    .replace(HOST_PATH_RE, (m, host) => host)
-    .replace(PATH_RE, '[file]');
-  return cleanSummary(s);
 }
 
 // ---------- describing agent actions without leaking what they typed or read ----------

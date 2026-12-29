@@ -1,6 +1,6 @@
 # Foxwright privacy policy
 
-_Last updated: 2026-12-14 (0.9.0)_
+_Last updated: 2026-12-25 (0.10.0)_
 
 Foxwright has no servers and collects nothing for its developer. There is no analytics, no telemetry and no remote logging.
 
@@ -10,8 +10,10 @@ Foxwright has no servers and collects nothing for its developer. There is no ana
 
 - the page outline and text
 - screenshots
-- form values (password fields are never included: they show only how many characters they hold)
+- form values (the contents of password fields, and of other fields Foxwright recognises as secret, such as card numbers and one-time codes, are left out: they show only how many characters they hold)
 - console messages and network request URLs of those tabs
+
+A few sites put a password into the page's address when a login form is sent. Foxwright doesn't hide it there.
 
 It sends that content to the Foxwright helper program on your own computer (through Firefox native messaging). The helper passes it to the AI client you configured, such as Claude Code or Claude Desktop. That client may send it to its AI provider under that provider's own privacy terms. This is the add-on's sole purpose, and it only happens for sites you approved (or all sites, if you chose "Allow all sites").
 
@@ -19,7 +21,8 @@ It sends that content to the Foxwright helper program on your own computer (thro
 
 - In Firefox's extension storage: your site-access choices (approved origins, the ask/allow-all setting) and the pause state.
 - Also in Firefox's extension storage: which sites are approved for reading only, 1-hour approvals with their expiry time, and the "ask before sending, buying or deleting" setting.
-- An activity log, in Firefox's extension storage on your computer (the last 500 entries). Each entry has a time, the site's origin (for example `https://example.com`, never the full address), the tab number, a short description of the action (the agent's own one-line summary, or Foxwright's description such as "Typed 12 characters") and the outcome. It never contains what was typed, form values, page content, passwords, file names or full URLs. It is never sent anywhere. You can export it, clear it, or turn it off on the Activity page; removing the add-on deletes it.
+- Also there: a random ID for this browser and the name you gave it in the popup, whether the activity log is on, and whether the setup page has been shown.
+- An activity log, in Firefox's extension storage on your computer (the last 500 entries). Each entry has a time, the site's origin (for example `https://example.com`, never the full address), the tab number, a short description of the action, written by Foxwright (such as "Typed 12 characters"), and the outcome. The agent's own summaries are not in it; versions up to 0.9.1 stored them, and they are removed when 0.10.0 first loads the log. It never contains what was typed, form values, page content, passwords, file names or full URLs. It is never sent anywhere. You can export it, clear it, or turn it off on the Activity page; removing the add-on deletes it.
 - In memory only: the last 1,000 console messages of each agent tab (kept in the tab) and its recent network request URLs (kept in the extension), so the agent can ask for them. They are gone when the tab closes or moves to another site, and requests made by embedded frames from sites you haven't approved are never shown to the agent.
 - In memory only, in the extension: short descriptions of the agent's last few actions (shown in the toolbar popup and the in-page pill). Gone when Firefox restarts.
 - In memory only, in the MCP server on your computer: the agent's last 20 screenshots, for 10 minutes, so it can attach one to a page with `upload_image` (after you confirm). Gone when the AI client closes.

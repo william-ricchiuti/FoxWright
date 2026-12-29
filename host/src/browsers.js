@@ -76,9 +76,13 @@ export function registeredBrowsers() {
   return out.sort((a, b) => (a.started || 0) - (b.started || 0));
 }
 
-/** The socket of the browser with this id, or null if it isn't connected. */
+/**
+ * The socket of the browser with this id, or null if it isn't connected. The newest entry counts: a
+ * helper that was killed (a crash, a power cut) leaves its entry, which looks alive once another
+ * program has its pid. The profile's helper of today started later.
+ */
 export function socketFor(browserId) {
-  return registeredBrowsers().find(e => e.browserId === browserId)?.socket || null;
+  return registeredBrowsers().findLast(e => e.browserId === browserId)?.socket || null;
 }
 
 /** Registered browsers that answer, with their status: [{ ...entry, clients, version, primary }]. */

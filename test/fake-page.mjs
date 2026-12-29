@@ -157,7 +157,7 @@ export async function fakePage(html, { url = 'https://shop.test/page' } = {}) {
   };
   page.stop = () => page.input.setCancelled(true);
   /** Send the page script a command, as the background does. */
-  page.send = (cmd, args = {}) => onMessage({ foxwright: true, cmd, args });
+  page.send = (cmd, args = {}, more = {}) => onMessage({ foxwright: true, cmd, args, ...more });
   page.close = () => w.close();
   return page;
 }

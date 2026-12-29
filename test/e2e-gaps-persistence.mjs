@@ -94,8 +94,9 @@ await test('"Allow this session" is forgotten after a Firefox restart; "Always a
   const AL = `http://a.test:${P3}`;
   // b.test: this session only; a.test: always.
   expect((await nav(`${S}/page2.html`, 'once')).asked === S, 'b.test should ask');
-  expect((await nav(`${AL}/page2.html?x`, 'always')).asked === AL || true, 'a.test');
+  await nav(`${AL}/page2.html?x`, 'always');
   const before = await msg({ kind: 'status' });
+  expect(before.allowed.includes(AL) && !before.allowed.includes(S), `always allowed before the restart: ${JSON.stringify(before.allowed)}`);
   await restart();
   const after = await msg({ kind: 'status' });
   const sess = await nav(`${S}/page2.html?after`, 'deny');

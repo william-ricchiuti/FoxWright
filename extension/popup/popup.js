@@ -9,6 +9,7 @@ const setText = (id, t) => setTextEl($(id), t);
 let wasPaused = null;
 let recentKey = '';
 let sitesKey = '';
+let notesKey = '[]';
 
 /** What to tell the person when the helper isn't connected (see errorKind in native.js). */
 function diagnosis(s) {
@@ -38,13 +39,34 @@ function render(s) {
     $('setup-cmd').hidden = !d.cmd;
     setText('err', s.lastError && s.errorKind === 'exited' ? `Firefox said: ${s.lastError}` : '');
   }
+  // A permission window is open, perhaps behind another window.
+  const asked = s.questions || [];
+  $('waiting').hidden = !asked.length;
+  if (asked.length) {
+    const q = asked[0];
+    $('show-question').dataset.id = q.id;
+    setText('waiting-for', (q.type === 'pair' ? 'use this Firefox?' : q.origin.replace(/^https:\/\//, '')) + (asked.length > 1 ? ` (and ${asked.length - 1} more)` : ''));
+  }
   // Different versions, or an AI client that needs a restart: what to do depends on which side is older.
   const notes = s.versionNotes || [];
-  const cmd = notes.find(n => n.cmd)?.cmd || '';
   $('version-warn').hidden = !notes.length;
-  setText('version-text', notes.map(n => n.text).join(' '));
-  $('version-cmd').hidden = !cmd;
-  setText('version-cmd-text', cmd);
+  const nk = JSON.stringify(notes);
+  if (nk !== notesKey) {
+    notesKey = nk;
+    $('version-warn').textContent = '';
+    for (const n of notes) { // each with its own command right under it
+      const p = document.createElement('p');
+      p.textContent = n.text;
+      $('version-warn').append(p);
+      if (n.cmd) {
+        const code = document.createElement('code');
+        code.textContent = n.cmd;
+        const pre = document.createElement('pre');
+        pre.append(code);
+        $('version-warn').append(pre);
+      }
+    }
+  }
   for (const r of document.querySelectorAll('input[name=mode]')) {
     r.checked = r.value === s.mode;
     r.disabled = !!s.managedMode;
@@ -90,22 +112,26 @@ function render(s) {
   const hhmm = (t) => new Date(t).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
   $('confirm-actions').checked = !!s.confirmActions;
   $('confirm-actions').disabled = !!s.managedConfirm;
+  // A shorter approval of a site that is also approved for good is worth a row only when it allows
+  // more: "always · read only" with clicking allowed for this session is full access for now.
+  const adds = (o, read) => !s.allowed.includes(o) || (!read && (s.readOnly || []).includes(o));
   const entries = [
     ...(s.managedAllowed || []).map(o => [o, 'by policy']),
     ...(s.managedReadOnly || []).map(o => [o, 'by policy · read only']),
     ...s.allowed.map(o => [o, 'always' + ro(s.readOnly, o)]),
-    ...s.sessionAllowed.filter(o => !s.allowed.includes(o)).map(o => [o, 'this session' + ro(s.sessionReadOnly, o)]),
-    ...(s.timed || []).filter(t => !s.allowed.includes(t.origin)).map(t => [t.origin, `until ${hhmm(t.until)}${t.level === 'read' ? ' · read only' : ''}`]),
+    ...s.sessionAllowed.filter(o => adds(o, (s.sessionReadOnly || []).includes(o))).map(o => [o, 'this session' + ro(s.sessionReadOnly, o)]),
+    ...(s.timed || []).filter(t => adds(t.origin, t.level === 'read')).map(t => [t.origin, `until ${hhmm(t.until)}${t.level === 'read' ? ' · read only' : ''}`]),
   ];
+  $('all-note').hidden = !(s.mode === 'all' && entries.length);
   const sk = JSON.stringify([entries, s.mode]);
   if (sk === sitesKey)
     return;
   sitesKey = sk;
-  // Keep keyboard focus on the list when a revoke button that had it is removed.
-  const hadFocus = ul.contains(document.activeElement);
+  // Rebuilding the list takes keyboard focus away from the ✕ that had it: remember which one it was.
+  const before = [...ul.querySelectorAll('button.x')];
+  const had = before.indexOf(document.activeElement);
+  const hadOrigin = before[had]?.dataset.origin;
   ul.textContent = '';
-  if (hadFocus)
-    $('sites-title').closest('section').querySelector('input[name=mode]:checked, input[name=mode]')?.focus();
   if (!entries.length) {
     const li = document.createElement('li');
     li.className = 'empty';
@@ -127,12 +153,19 @@ function render(s) {
       x.className = 'x';
       x.textContent = '✕';
       x.type = 'button';
+      x.dataset.origin = origin;
       x.title = `Revoke ${origin}`;
       x.setAttribute('aria-label', `Revoke access to ${origin}`);
       x.addEventListener('click', () => act({ kind: 'removeSite', origin }));
       li.append(x);
     }
     ul.appendChild(li);
+  }
+  // Give it back to the same site's ✕, else to the one now in its place, else to the heading. Never
+  // to the "Ask on each new site" choice above: there the next arrow key turns on "Allow all sites".
+  if (had >= 0) {
+    const now = [...ul.querySelectorAll('button.x')];
+    (now.find(b => b.dataset.origin === hadOrigin) || now[Math.min(had, now.length - 1)] || $('sites-title')).focus();
   }
 }
 
@@ -142,6 +175,7 @@ async function act(msg) {
 
 $('resume').addEventListener('click', () => act({ kind: 'resume' }));
 $('pause').addEventListener('click', () => act({ kind: 'pause' }));
+$('show-question').addEventListener('click', () => act({ kind: 'show-question', id: $('show-question').dataset.id }));
 $('retry').addEventListener('click', () => act({ kind: 'reconnect' }));
 $('bname').addEventListener('change', () => act({ kind: 'setName', name: $('bname').value }));
 $('bname').addEventListener('keydown', (e) => {
@@ -176,11 +210,30 @@ for (const r of document.querySelectorAll('input[name=mode]'))
   r.addEventListener('change', () => act({ kind: 'setMode', mode: r.value }));
 $('confirm-actions').addEventListener('change', () => act({ kind: 'setConfirmActions', on: $('confirm-actions').checked }));
 
-// Firefox maps Alt in the shortcut to Option on a Mac.
-browser.runtime.getPlatformInfo().then((p) => {
-  if (p.os === 'mac')
-    setText('pause-key', '(Option+Shift+K)');
-}).catch(() => {});
+// The Stop shortcut as it is set now: the person can change or remove it in about:addons.
+// The same names as in welcome.js: on a Mac, Alt is the Option key and Ctrl means Command.
+const MAC_KEYS = { Alt: 'Option', Ctrl: 'Command', MacCtrl: 'Control' };
+const ARIA_KEYS = { Ctrl: 'Control', MacCtrl: 'Control', Command: 'Meta' };
+async function showShortcut() {
+  const { os } = await browser.runtime.getPlatformInfo();
+  const stop = (await browser.commands?.getAll?.())?.find(c => c.name === 'pause-agent');
+  const keys = (stop ? stop.shortcut || '' : 'Alt+Shift+K').split('+').filter(Boolean);
+  setText('pause-key', keys.length ? `(${keys.map(k => (os === 'mac' && MAC_KEYS[k]) || k).join('+')})` : '');
+  if (keys.length)
+    $('pause').setAttribute('aria-keyshortcuts', keys.map(k => (os === 'mac' && k === 'Ctrl' ? 'Meta' : ARIA_KEYS[k] || k)).join('+'));
+  else
+    $('pause').removeAttribute('aria-keyshortcuts');
+}
+showShortcut().catch(() => {});
+
+/** Website access can be turned off for an add-on in about:addons; the approvals listed here then don't help. */
+async function checkAccess() {
+  $('no-access').hidden = await browser.permissions?.contains?.({ origins: ['<all_urls>'] }) !== false;
+}
 
 act({ kind: 'status', initial: true });
-setInterval(() => act({ kind: 'status' }), 1500);
+checkAccess().catch(() => {});
+setInterval(() => {
+  act({ kind: 'status' });
+  checkAccess().catch(() => {});
+}, 1500);

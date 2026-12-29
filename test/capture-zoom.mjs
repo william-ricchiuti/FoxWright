@@ -123,6 +123,24 @@ await test('an unapproved frame that moves during the capture: one more try, the
   page.frame = null;
 });
 
+await test('an unapproved frame that jumps away and back while the picture is taken is noticed', async () => {
+  page.frame = { x: 300, y: 50, w: 200, h: 100 };
+  ff.frames.get(1).push({ frameId: 55, parentFrameId: 0, url: 'https://ads.test/' });
+  const take = ff.capture;
+  ff.capture = async (id, o) => {
+    page.frame.y = 400;
+    const img = await take(id, o);
+    await new Promise(r => setTimeout(r, 30));
+    page.frame.y = 50;
+    return img;
+  };
+  const r = await ff.call('computer', { tabId: 1, action: 'screenshot' });
+  ff.capture = take;
+  expect(/kept moving/.test(r.error), r.error || 'a screenshot was returned');
+  ff.frames.get(1).pop();
+  page.frame = null;
+});
+
 await test('an unapproved frame far below the picture may move, one that comes into it may not', async () => {
   page.frame = { x: 0, y: 5000, w: 300, h: 250 };
   ff.frames.get(1).push({ frameId: 55, parentFrameId: 0, url: 'https://ads.test/' });

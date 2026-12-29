@@ -27,12 +27,14 @@ h2 { margin: 0 0 8px; font-size: 13px; color: var(--ink-2); }
 .card.alert { border-color: var(--red); display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .card.alert strong { color: var(--red-ink); }
 .card p { margin: 0 0 8px; }
+.card.alert p { flex: 1; min-width: 0; margin: 0; overflow-wrap: anywhere; }
 .fine { color: var(--muted); font-size: 12px; }
 pre { margin: 0 0 8px; padding: 8px 10px; background: var(--ink); color: var(--paper); border-radius: 8px; user-select: all; white-space: pre-wrap; overflow-wrap: anywhere; }
 code { font: 12px ui-monospace, Menlo, monospace; }
 .choice { display: flex; gap: 8px; align-items: flex-start; padding: 6px 0; cursor: pointer; }
 .choice input { accent-color: var(--red); margin-top: 3px; }
 .choice small { color: var(--muted); }
+#all-note { margin: 8px 0 0; }
 #sites { list-style: none; margin: 8px 0 0; padding: 0; max-height: 200px; overflow: auto; }
 #sites li { display: flex; justify-content: space-between; align-items: center; gap: 6px; padding: 5px 0; border-top: 1px dashed var(--line); }
 #sites li span { min-width: 0; overflow-wrap: anywhere; font-family: ui-monospace, Menlo, monospace; font-size: 11.5px; }
@@ -72,3 +74,4 @@ button.link { background: none; border: 0; padding: 0; font-weight: 500; color: 
 button:focus-visible, a:focus-visible, input:focus-visible { outline: 2px solid var(--red-ink); outline-offset: 2px; }
 .card.paused button:focus-visible { outline-color: #fff7ee; }
 .btns button.primary { margin-left: 0; }
+.card.warn > :last-child { margin-bottom: 0; }

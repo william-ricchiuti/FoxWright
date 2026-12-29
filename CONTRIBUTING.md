@@ -30,6 +30,7 @@ node test/e2e-safety.mjs && node test/e2e-permissions.mjs && node test/e2e-store
 npx web-ext lint --source-dir dist/store
 ```
 
+- Without a Firefox you can run `npm run build && npm run typecheck && npm run test:offline` (a minute or two). CI requires all three.
 - Add a test for new behavior. Fixtures go in `test/fixtures/` and must not load anything from the internet.
 - Anything that changes what the agent can reach (permissions, frames, uploads, dialogs, tabs) needs a test in `test/e2e-safety.mjs` or `test/e2e-permissions.mjs`, and a line in the README's safety model if users should know.
 - Tool results are read by a model: keep them short and plain, and say what to do next when something fails.

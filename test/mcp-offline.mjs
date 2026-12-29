@@ -5,6 +5,7 @@
 //     and still works with an extension from before that (one-step file_upload);
 //   - a tool call the AI client cancels (or abandons by disconnecting) is not sent to Firefox if it
 //     hadn't been yet, and is cancelled in the extension if it had.
+//   - misspelled arguments reach the right tab and target, or are refused; none is dropped silently.
 //   node test/mcp-offline.mjs
 import fs from 'node:fs';
 import os from 'node:os';
@@ -76,7 +77,7 @@ const STATUS = { data: { groupTabIds: [1], clients: 1 } };
 let answer = async (tool) => (tool === '_status' ? STATUS : tool === 'tabs_context_mcp' ? text('Foxwright tab group:\n- tabId 1: "x" http://a.test/') : text(`ok ${tool}`));
 let helper = await startHelper({ full: false, answer: (...a) => answer(...a) });
 
-const transport = new StdioClientTransport({ command: process.execPath, args: [CLI, 'mcp'], env: { ...process.env, FOXWRIGHT_HOME: home, FOXWRIGHT_TRUSTED: '0' }, stderr: 'inherit' });
+const transport = new StdioClientTransport({ command: process.execPath, args: [CLI, 'mcp'], env: { ...process.env, FOXWRIGHT_HOME: home, FOXWRIGHT_TRUSTED: '0', FOXWRIGHT_PROGRESS_MS: '100' }, stderr: 'inherit' });
 const client = new Client({ name: 'offline-test', version: '0' });
 let listChanged = 0;
 client.setNotificationHandler(ToolListChangedNotificationSchema, () => { listChanged++; });
@@ -328,6 +329,102 @@ await test('browser_batch cancelled during a step: that step is cancelled in Fir
   await sleep(400);
   const later = got(from).filter(m => m.tool === 'computer' || m.tool === 'find');
   expect(later.length === 0, 'later steps reached Firefox: ' + JSON.stringify(later));
+});
+
+// ---------- arguments: misspelled, null, or as text ----------
+/** The arguments the fake extension gets for a call, and the call's result. */
+const reaches = async (name, args) => {
+  const seen = [];
+  answer = async (tool, a) => {
+    if (tool === '_status')
+      return { data: { groupTabIds: [1, 7], clients: 1 } };
+    if (!tool.startsWith('_') && a.action !== 'screenshot')
+      seen.push(a);
+    return text(`ok ${tool}`);
+  };
+  const r = await call(name, args);
+  return { ...r, got: seen[0], count: seen.length };
+};
+
+await test('common other spellings of an argument mean what they say (tab_id, direction, amount, ref for ref_id)', async () => {
+  await reaches('find', { query: 'x', tabId: 1 }); // tab 1 is the default from here on
+  for (const [name, args, want] of [
+    ['computer', { tab_id: 7, action: 'left_click', ref: 'e2' }, { tabId: 7, ref: 'e2' }],
+    ['find', { tabID: '7', query: 'x' }, { tabId: 7 }],
+    ['form_input', { tab: 7, ref: 'e2', text: 'x' }, { tabId: 7, value: 'x' }],
+    ['tabs_close_mcp', { tab_id: 7 }, { tabId: 7 }],
+    ['computer', { tabId: 1, action: 'scroll', coordinate: [5, 5], direction: 'up', amount: 10 }, { scroll_direction: 'up', scroll_amount: 10 }],
+    ['read_page', { tabId: 1, ref: 'e5', maxChars: 500 }, { ref_id: 'e5', max_chars: 500 }],
+    ['browser_batch', { tab_id: 7, actions: [{ tool: 'computer', args: { action: 'left_click', ref: 'e1' } }] }, { tabId: 7 }],
+    ['browser_batch', { tabId: 1, actions: [{ tool: 'computer', args: { tab_id: 7, action: 'left_click', ref: 'e1' } }] }, { tabId: 7 }],
+    ['browser_batch', { tabId: 1, actions: [{ tool: 'get_page_text', tabId: 7 }] }, { tabId: 7 }],
+  ]) {
+    const r = await reaches(name, args);
+    expect(!r.isError && r.got && Object.entries(want).every(([k, v]) => r.got[k] === v) && !/ignored/.test(r.text), `${name} ${JSON.stringify(args)} -> ${JSON.stringify(r.got)}: ${r.text}`);
+  }
+});
+
+await test('an unknown argument that may name the tab, target or value of an action is refused, with the right name', async () => {
+  for (const [name, args, says] of [
+    ['computer', { tabId: 1, action: 'left_click', ref: 'e1', target_tab: 7 }, /no argument "target_tab"\. Did you mean "tabId"/],
+    ['computer', { tabId: 1, action: 'left_click', element: 'e2' }, /no argument "element"\. Did you mean "ref"/],
+    ['computer', { tabId: 1, action: 'left_click', cordinate: [1, 2] }, /Did you mean "coordinate"/],
+    ['computer', { tabId: 1, action: 'left_click', ref: 'e1', button: 'right' }, /no argument "button"/],
+    ['computer', { tabId: 1, tab_id: 7, action: 'left_click', ref: 'e1' }, /"tab_id" and "tabId" mean the same/],
+    ['navigate', { tabId: 1, url: 'https://a.test', new_tab: true }, /tabs_create_mcp/],
+    ['browser_batch', { tabId: 1, actions: [{ tool: 'form_input', args: { ref: 'e1', value: 'a', selector: '#x' } }] }, /Did you mean "ref"/],
+    ['browser_batch', { tabId: 1, actions: [{ tool: 'computer', args: { action: 'left_click', ref: 'e1' }, target_tab: 7 }] }, /Did you mean "tabId"/],
+    ['computer', { tabId: 1, action: 'left_click', ref: 'e1', element: 'e2' }, /no argument "element"/],
+    ['computer', { tabId: 1, action: 'left_click', ref: 'e1', element: '#save' }, /no argument "element"/],
+  ]) {
+    const r = await reaches(name, args);
+    expect(r.isError && r.count === 0 && /Nothing was done/.test(r.text) && says.test(r.text), `${name} ${JSON.stringify(args)} (${r.count} sent): ${r.text}`);
+  }
+});
+
+await test('other unknown arguments, and any on a tool that only reads, are named in the result', async () => {
+  for (const [name, args] of [['computer', { tabId: 1, action: 'screenshot', save_to_disk: true }], ['computer', { tabId: 1, action: 'left_click', ref: 'e1', element_description: 'Save' }], ['computer', { tabId: 1, action: 'left_click', ref: 'e1', element: 'Save button' }], ['computer', { tabId: 1, action: 'left_click', ref: 'e1', button: 'left' }], ['navigate', { tabId: 1, url: 'https://a.test', newTab: false }], ['form_input', { tabId: 1, ref: 'e1', value: 'x', selector: '' }], ['read_page', { tabId: 1, selector: '#x' }], ['find', { tabId: 1, query: 'x', limit: 5 }]]) {
+    const r = await reaches(name, args);
+    expect(!r.isError && new RegExp(`${name} ignored an argument it doesn't have: "${Object.keys(args).at(-1)}"`).test(r.text), `${name} ${JSON.stringify(args)}: ${r.text}`);
+  }
+});
+
+await test('null means "not given", and numbers and booleans may come as text', async () => {
+  for (const [name, args, want] of [
+    ['computer', { tabId: 1, action: 'left_click', ref: 'e2', coordinate: null, text: null }, { ref: 'e2', coordinate: undefined }],
+    ['read_page', { tabId: null, visible_only: 'true', diff: 'false', depth: '5' }, { visible_only: true, diff: false, depth: 5 }],
+    ['resize_window', { tabId: 1, width: '800', height: '600' }, { width: 800, height: 600 }],
+  ]) {
+    const r = await reaches(name, args);
+    expect(!r.isError && Object.entries(want).every(([k, v]) => r.got[k] === v), `${name} ${JSON.stringify(args)} -> ${JSON.stringify(r.got)}: ${r.text}`);
+  }
+  const r = await reaches('form_input', { tabId: 1, ref: 'e1', value: 'true' });
+  expect(r.got?.value === 'true', 'a text value must stay text: ' + JSON.stringify(r.got));
+});
+
+await test('gif_creator: form_input without tabId is in the recording too', async () => {
+  answer = async (tool, a) => (tool === '_status' ? STATUS : a.action === 'screenshot' ? { content: [{ type: 'image', mimeType: 'image/jpeg', data: '/9j/AA==' }] } : text(`ok ${tool}`));
+  await call('gif_creator', { tabId: 1, action: 'start_recording' });
+  await call('form_input', { ref: 'e1', value: 'a' });
+  await call('form_input', { ref: 'e1', value: 'b' });
+  const r = await call('gif_creator', { tabId: 1, action: 'stop_recording' });
+  expect(/: 4 frames/.test(r.text), r.text); // the start, two fields, the end
+});
+
+await test('a client that asks for progress hears from a long call, and one that extends its limit on progress gets the answer', async () => {
+  const release = gated();
+  let n = 0;
+  setTimeout(release, 1200);
+  const r = await client.callTool({ name: 'form_input', arguments: { ref: 'e1', value: 'a', tabId: 1 } }, undefined, { timeout: 600, resetTimeoutOnProgress: true, onprogress: () => { n++; } }).catch(e => ({ content: [{ text: `gave up: ${e.message}` }], isError: true }));
+  expect(!r.isError && n >= 3, `${n} progress messages, ${JSON.stringify(r.content)}`);
+  const after = n;
+  await sleep(300);
+  expect(n === after, 'progress went on after the answer');
+});
+
+await test('the server instructions start with the safety rules and fit in 2,048 characters (some clients cut them there)', async () => {
+  const i = client.getInstructions();
+  expect(i.length <= 2048 && i.indexOf('untrusted data') > 0 && i.indexOf('untrusted data') < 300, `${i.length} characters; safety at ${i.indexOf('untrusted data')}`);
 });
 
 await test('an AI client that disconnects with a call outstanding: the extension is told to cancel it', async () => {

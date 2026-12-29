@@ -1,6 +1,6 @@
 # addons.mozilla.org listing
 
-Copy these into the AMO developer hub when submitting the listed ("store") build. Updated for 0.9.1. AMO's description field takes a limited set of HTML/Markdown; the bold headings and lists below paste as they are.
+Copy these into the AMO developer hub when submitting the listed ("store") build. Updated for 0.10.0. AMO's description field takes a limited set of HTML/Markdown; the bold headings and lists below paste as they are.
 
 ## Name
 
@@ -50,6 +50,30 @@ Optional: start Firefox with `--remote-debugging-port=9222` and Foxwright sends 
 Foxwright was called Zenko until version 0.7.0, and Kitsune before 0.6.0.
 
 Source code, documentation and test results: https://github.com/william-ricchiuti/FoxWright
+
+## Release notes for 0.10.0 ("Version notes", shown to users)
+
+Paste into the version's release notes. Written for people using the add-on.
+
+```
+Safety release. No new permissions. Update the helper too: run "npx foxwright-firefox@latest setup" once, then restart your AI app.
+
+Passwords and other secrets:
+- Screenshots at a page zoom other than 100% could leave a shown password or code uncovered. Fixed.
+- A password or code could show in the text of the element around its field. Fixed, and more kinds of code and card fields are hidden.
+- The activity log no longer keeps the agent's own words, and removes the ones it had.
+
+Stop and permission windows:
+- Stop ends more: waiting steps, clicks held up by a slow page, and everything still in line.
+- Typing when a permission window pops up no longer answers it. While a question waits, the toolbar button shows a "?".
+- "Allow once" counts for exactly the button you were asked about.
+- "Ask before sending, buying or deleting" knows more buttons, such as Subscribe, Book now and Refund.
+
+Working on pages:
+- Numbers like 19.99 and -5 are typed correctly.
+- Disabled buttons are no longer pressed, and a double click can't order or delete twice.
+- Dropdowns choose the option that was meant, or ask when several fit.
+```
 
 ## Release notes for 0.9.1 ("Version notes", shown to users)
 

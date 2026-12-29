@@ -61,7 +61,7 @@ jobs:
       - name: End-to-end tests (trusted input via WebDriver BiDi)
         run: FOXWRIGHT_E2E_TRUSTED=1 node test/e2e.mjs
       - name: Safety, permission, store-build and resilience tests
-        run: node test/run-suites.mjs e2e-safety e2e-permissions e2e-store e2e-resilience e2e-multi e2e-zoom-number
+        run: node test/run-suites.mjs e2e-safety e2e-permissions e2e-store e2e-resilience e2e-multi e2e-zoom-number e2e-stop-and-input
       - name: Store build in depth (no javascript_tool), both input modes
         run: |
           node test/e2e-storebuild.mjs

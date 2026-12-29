@@ -43,7 +43,7 @@ jobs:
         run: |
           npm ci --ignore-scripts
           npm ci --ignore-scripts --prefix host
-      - name: Tag matches the version in all three files
+      - name: Tag matches the version in every file
         id: version
         run: |
           node scripts/version.mjs check
@@ -56,6 +56,7 @@ jobs:
         run: |
           npm run build
           npx --no-install web-ext lint --source-dir dist/store
+          npx --no-install web-ext lint --source-dir dist/full
           npm run package
           bash scripts/make-source-zip.sh
           mkdir out

@@ -49,6 +49,12 @@ Add Foxwright inside `"mcpServers"` (keep any servers already there):
 
 On Windows, write each backslash twice inside JSON: `"C:\\Program Files\\nodejs\\node.exe"`. Setup's printout already does this.
 
+**Windows, Foxwright doesn't show up after the restart:** Claude Desktop may be installed as a Windows package. It then can have its own copy of the settings file and read that one instead, even though **Edit Config** may open the usual file:
+
+`%LOCALAPPDATA%\Packages\Claude_pzs8sxrjxfjjc\LocalCache\Roaming\Claude\claude_desktop_config.json`
+
+If that file exists, `setup --claude-desktop` adds Foxwright there too, `doctor` says if it is missing there, and `uninstall` removes it. By hand, add the entry to that file as well. Don't create the file if it isn't there: Claude Desktop then reads the usual one. This follows [user reports](https://github.com/anthropics/claude-code/issues/26073) and [Microsoft's description of packaged apps](https://learn.microsoft.com/en-us/windows/msix/desktop/desktop-to-uwp-behind-the-scenes); it hasn't been tried on a real Windows computer yet.
+
 ## Cursor
 
 Add the same `"mcpServers"` entry as Claude Desktop to `~/.cursor/mcp.json` (all projects) or `.cursor/mcp.json` in one project:
@@ -76,7 +82,7 @@ args = ["APP", "mcp"]
 tool_timeout_sec = 180
 ```
 
-**Set `tool_timeout_sec`.** Codex gives up on a tool call after 60 seconds by default, but Foxwright waits up to 2 minutes for you to answer its permission window. Without the longer timeout, an approval you give after a minute arrives after Codex has already reported a failure. `codex mcp add` doesn't set it: add the line under `[mcp_servers.foxwright]` in `~/.codex/config.toml` afterwards.
+**Set `tool_timeout_sec`.** Older versions of Codex give up on a tool call after 60 seconds by default (newer ones after 5 minutes), but Foxwright waits up to 2 minutes for you to answer its permission window. Without the longer timeout, an approval you give after a minute can arrive after Codex has already reported a failure. `codex mcp add` doesn't set it: add the line under `[mcp_servers.foxwright]` in `~/.codex/config.toml` afterwards.
 
 In TOML on Windows, use single quotes so backslashes stay as they are: `command = 'C:\Program Files\nodejs\node.exe'`.
 
@@ -108,7 +114,12 @@ Or add it to a workspace's `.vscode/mcp.json`. Note that VS Code uses `"servers"
 
 ## Windsurf (Devin Desktop)
 
-Add the `"mcpServers"` entry shown for Claude Desktop to `~/.codeium/windsurf/mcp_config.json` (Windows: `%USERPROFILE%\.codeium\windsurf\mcp_config.json`), then reload Windsurf's MCP servers.
+In Cascade's MCP menu choose **Open MCP config file**, add the `"mcpServers"` entry shown for Claude Desktop to the file it opens, then reload Windsurf's MCP servers. That file is normally:
+
+- macOS and Linux: `~/.config/devin/mcp_config.json` (or `$XDG_CONFIG_HOME/devin/mcp_config.json`)
+- Windows: `%APPDATA%\devin\mcp_config.json`
+
+Earlier versions of Windsurf used `~/.codeium/windsurf/mcp_config.json`. In current ones that file is only for the editor's own MCP discovery, not for Cascade.
 
 ## Zed
 
@@ -148,4 +159,4 @@ Foxwright is a local **stdio** MCP server: command `NODE`, arguments `APP mcp`, 
 
 ## Where these formats come from
 
-Checked against each app's own documentation on 2026-11-16: [Claude Desktop](https://modelcontextprotocol.io/docs/develop/connect-local-servers), [Cursor](https://cursor.com/docs/context/mcp), [Codex](https://learn.chatgpt.com/docs/extend/mcp?surface=cli), [Gemini CLI](https://geminicli.com/docs/tools/mcp-server/), [VS Code](https://code.visualstudio.com/docs/agents/reference/mcp-configuration), [Zed](https://zed.dev/docs/ai/mcp). Windsurf's documentation now redirects to Devin's and doesn't show the file format on the page; the path above comes from [Devin's Windsurf plugin page](https://docs.devin.ai/windsurf/plugins/cascade/mcp) and wasn't tried in the app. None of these apps were run against Foxwright for this page except Claude Code, Codex and OpenCode (see the [evaluation reports](evaluations/0.8.0/README.md)).
+Checked against each app's own documentation on 2026-11-16: [Claude Desktop](https://modelcontextprotocol.io/docs/develop/connect-local-servers), [Cursor](https://cursor.com/docs/context/mcp), [Codex](https://learn.chatgpt.com/docs/extend/mcp?surface=cli), [Gemini CLI](https://geminicli.com/docs/tools/mcp-server/), [VS Code](https://code.visualstudio.com/docs/agents/reference/mcp-configuration), [Zed](https://zed.dev/docs/ai/mcp). Windsurf's paths and format come from [Devin's Windsurf plugin page](https://docs.devin.ai/windsurf/plugins/cascade/mcp), checked again on 2026-12-25, and weren't tried in the app. None of these apps were run against Foxwright for this page except Claude Code, Codex and OpenCode (see the [evaluation reports](evaluations/0.8.0/README.md)).
