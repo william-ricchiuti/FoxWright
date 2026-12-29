@@ -47,7 +47,7 @@ What changed in the add-on (src/background, src/content, extension/prompt, exten
 - Secret fields: the outline no longer includes the value of a password, card number or code field in the accessible name of an element around it. More fields are recognised by name or label, also in web components (src/content/secrets.ts).
 - Screenshots: the page zoom is taken into account, so the grey boxes over secret fields and unapproved frames are drawn in the right place, and embedded frames are measured again during and after the capture. about:blank windows are not captured.
 - Stop: pressing Stop also voids calls that wait their turn, waits, and clicks held up by a busy page.
-- Unapproved pages: messages name only the origin. Going back or forward into a site approved for reading only asks the user first.
+- Unapproved pages: messages name only the origin. Going back or forward on a site approved for reading only asks the user first. When history leads from another site into a read-only one, an extension cannot see that before navigating: the add-on steps back out at once and asks, so that page has been requested once before the question (src/background/tools.js, navigate).
 - Permission window: buttons become active 0.8 s after the last key press, and stay in view. The toolbar button shows "?" while a question waits.
 - "Ask before sending, buying or deleting": the user's answer is tied to the element that was shown, and more button names count.
 - Activity log (storage.local): the agent's own summaries are no longer stored, and those of earlier versions are removed when the log is loaded.

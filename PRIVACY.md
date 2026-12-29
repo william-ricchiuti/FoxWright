@@ -1,6 +1,6 @@
 # Foxwright privacy policy
 
-_Last updated: 2026-12-25 (0.10.0)_
+_Last updated: 2026-12-28 (0.10.0)_
 
 Foxwright has no servers and collects nothing for its developer. There is no analytics, no telemetry and no remote logging.
 
